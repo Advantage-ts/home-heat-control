@@ -1,38 +1,39 @@
-# Reference copy of automation.ufh_manifold_leak_trip as it runs in Home
-# Assistant (UI automation, id ufh_manifold_leak_trip, 2026-12-20). Do not also
-# load it from a package, or the id will clash.
+# Reference copy of the live Home Assistant UI automation (automations.yaml).
+# Do not also load it from a package, or the id will clash.
 id: ufh_manifold_leak_trip
 alias: UFH manifold leak trip
-description: >-
-  Emergency stop: water under the manifold stops the UFH pump, closes all four
-  actuators, turns UFH enabled off (once the package is installed) and sends a
-  critical alert. Never touches the boiler.
+description: 'Emergency stop: water under the manifold latches the UFH leak lockout,
+  stops the pump, closes all four actuators, turns UFH enabled off (once the package
+  is installed) and sends a critical alert. Stays locked out until UFH leak reset
+  is pressed with the sensor dry. Never touches the boiler.'
 mode: single
 triggers:
-  - trigger: state
-    entity_id: binary_sensor.ufh_manifold_leak_water_leak
-    to: "on"
+- trigger: state
+  entity_id: binary_sensor.ufh_manifold_leak_water_leak
+  to: 'on'
 actions:
-  - action: switch.turn_off
-    target:
-      entity_id: switch.ufh_pump_relay
-  - action: switch.turn_off
-    target:
-      entity_id:
-        - switch.ufh_a1_actuator
-        - switch.ufh_a2_actuator
-        - switch.ufh_a3_actuator
-        - switch.ufh_a4_actuator
-  - action: input_boolean.turn_off
-    continue_on_error: true
-    target:
-      entity_id: input_boolean.ufh_enabled
-  - action: notify.mobile_app_iphone_jai
+- action: input_boolean.turn_on
+  target:
+    entity_id: input_boolean.ufh_leak_lockout
+- action: switch.turn_off
+  target:
+    entity_id: switch.ufh_pump_relay
+- action: switch.turn_off
+  target:
+    entity_id:
+    - switch.ufh_a1_actuator
+    - switch.ufh_a2_actuator
+    - switch.ufh_a3_actuator
+    - switch.ufh_a4_actuator
+- action: input_boolean.turn_off
+  continue_on_error: true
+  target:
+    entity_id: input_boolean.ufh_enabled
+- action: notify.mobile_app_iphone_jai
+  data:
+    title: Leak under the UFH manifold
+    message: Water detected under the kitchen manifold. The UFH pump is stopped and
+      all actuators are closing. Locked out until you press UFH leak reset.
     data:
-      title: Leak under the UFH manifold
-      message: >-
-        Water detected under the kitchen manifold. The UFH pump is stopped and
-        all actuators are closing.
-      data:
-        push:
-          interruption-level: critical
+      push:
+        interruption-level: critical

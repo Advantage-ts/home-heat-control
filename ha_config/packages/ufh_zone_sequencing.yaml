@@ -12,7 +12,9 @@
 # interlock itself is a UI automation (automation.ufh_pump_interlock, copy in
 # ha_config/automations/ufh_pump_interlock.yaml), already live in Home
 # Assistant, so it is not repeated here. The same goes for the leak trip
-# (automation.ufh_manifold_leak_trip, copy in ha_config/automations/). See ha_config/ufh_sequencing.md.
+# (automation.ufh_manifold_leak_trip) and the latching leak lockout
+# (input_boolean.ufh_leak_lockout, cleared only by input_button.ufh_leak_reset),
+# copies in ha_config/automations/. Nothing here runs while it is latched. See ha_config/ufh_sequencing.md.
 #
 # Real relays (Sonoff ZBMINIR2, one per actuator plus the pump) are only named
 # in the three switch groups below. Change the member lists there if the
@@ -73,6 +75,7 @@ template:
         icon: mdi:pump
         state: >
           {{ is_state('input_boolean.ufh_enabled', 'on')
+             and is_state('input_boolean.ufh_leak_lockout', 'off')
              and ((is_state('input_boolean.ufh_kitchen_call', 'on')
                    and is_state('binary_sensor.ufh_kitchen_loops_open', 'on'))
                or (is_state('input_boolean.ufh_dining_call', 'on')
@@ -117,6 +120,9 @@ automation:
             entity_id: input_boolean.ufh_enabled
             state: "on"
           - condition: state
+            entity_id: input_boolean.ufh_leak_lockout
+            state: "off"
+          - condition: state
             entity_id: input_boolean.ufh_kitchen_call
             state: "on"
           - condition: not
@@ -133,6 +139,9 @@ automation:
           - condition: state
             entity_id: input_boolean.ufh_enabled
             state: "on"
+          - condition: state
+            entity_id: input_boolean.ufh_leak_lockout
+            state: "off"
           - condition: state
             entity_id: input_boolean.ufh_dining_call
             state: "on"

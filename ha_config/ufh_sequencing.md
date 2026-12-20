@@ -43,11 +43,21 @@ after a power cut nothing runs until Home Assistant says so. The hardwired high
 limit stat on the mixed flow stays in series with the pump whatever Home
 Assistant does.
 
-**Leak.** If the leak sensor under the manifold sees water, the **UFH manifold
-leak trip** (`automation.ufh_manifold_leak_trip`, live in Home Assistant since
-2026-12-20, copy in `automations/ufh_manifold_leak_trip.yaml`) turns off `input_boolean.ufh_enabled`, stops the pump, closes all
-four actuators and sends a critical notification. Underfloor heating stays off
-until you turn **UFH enabled** back on. The boiler is left to Home Heat.
+**Leak.** All of this is live in Home Assistant since 2026-12-20, and copies are
+in `automations/`. If the leak sensor under the manifold sees water, the **UFH
+manifold leak trip** latches `input_boolean.ufh_leak_lockout`, stops the pump,
+closes all four actuators, turns off `input_boolean.ufh_enabled` and sends a
+critical notification. **UFH leak lockout enforce** then holds the pump and all
+four actuators off while the lockout is on. It catches every attempt, by hand,
+by an automation or by Home Heat, plus every 30 seconds and at start-up. A dry
+sensor doesn't clear the lockout. After the repair, press
+`input_button.ufh_leak_reset` (**UFH leak reset**). It only clears the lockout
+if the sensor reads dry, and it tells you either way. The boiler is left to Home
+Heat.
+
+The sensor is the Sonoff Zigbee water leak sensor. Water bridging its two metal
+contacts, or the WLDC200 cable plugged into it, sets it off. Lay the cable along
+the cupboard floor under the manifold and pump pack.
 
 ## Entity mapping
 
@@ -74,6 +84,7 @@ only Dining paired.
 
 | Entity | What it is |
 | --- | --- |
+| `input_boolean.ufh_leak_lockout` / `input_button.ufh_leak_reset` | Leak latch and its reset button (UI helpers, live) |
 | `input_boolean.ufh_enabled` | Master switch. Starts **off** the first time and is restored after a restart. The leak trip turns it off |
 | `input_boolean.ufh_kitchen_call` / `ufh_dining_call` | Zone calls, switched by Home Heat (the rooms' `switch_actuators`) |
 | `switch.ufh_kitchen_actuators` / `ufh_dining_actuators` / `ufh_pump` | Groups over the real relays |
