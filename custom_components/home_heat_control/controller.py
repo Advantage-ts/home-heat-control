@@ -36,6 +36,7 @@ from .const import (
     CONF_OVERHEAT_MARGIN,
     DEFAULT_OVERHEAT_MARGIN,
     OVERHEAT_RELEASE,
+    STILL_HEATING_GRACE_SECONDS,
     VALVE_OFFLINE_GRACE_SECONDS,
     VALVE_PROBE_INTERVAL_SECONDS,
     VALVE_PROBE_REPLY_SECONDS,
@@ -290,6 +291,7 @@ class SmartHeatingController:
         Es werden nur Sensoren beobachtet, nicht die Thermostate selbst.
         """
         self._valves_since = dt_util.utcnow().timestamp()
+        self._wants_heat_until: dict[str, float] = {}
         self._unsubscribe_all()
 
         if not self._enabled:
@@ -1485,6 +1487,20 @@ class SmartHeatingController:
                 self.clear_alert(f"valve_offline_{valve}", f"{valve} is back online")
         self.offline_valves = offline
 
+        # When each room last wanted its valves open (heating, or holding
+        # residual heat). Counted from Home Heat's start for a fresh room.
+        now_ts = dt_util.utcnow().timestamp()
+        wants = getattr(self, "_wants_heat_until", None)
+        if wants is None:
+            wants = self._wants_heat_until = {}
+        for room_id in rooms:
+            if (room_states.get(room_id) or {}).get("state") in (
+                ROOM_STATE_HEATING, ROOM_STATE_RESIDUAL_HOLD
+            ):
+                wants[room_id] = now_ts
+            else:
+                wants.setdefault(room_id, self._valves_since)
+
         overheat: dict[str, str] = {}
         for room_id, room in rooms.items():
             rs = room_states.get(room_id) or {}
@@ -1505,7 +1521,7 @@ class SmartHeatingController:
                     st = self.hass.states.get(valve)
                     if (
                         st is not None
-                        and rs.get("state") != ROOM_STATE_HEATING
+                        and now_ts - wants[room_id] >= STILL_HEATING_GRACE_SECONDS
                         and st.attributes.get("hvac_action") == "heating"
                     ):
                         culprits.append(f"{valve} still heating")
