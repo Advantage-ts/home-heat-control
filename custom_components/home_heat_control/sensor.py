@@ -41,6 +41,8 @@ async def async_setup_entry(
         entities.append(SmartdomeRoomStatusSensor(hass, entry, room_id, label))
 
     entities.append(DecisionLogSensor(hass, entry))
+    entities.append(UfhStatusSensor(hass, entry))
+    entities.append(UfhHeartbeatSensor(hass, entry))
     async_add_entities(entities, True)
 
 
@@ -170,3 +172,47 @@ class DecisionLogSensor(SensorEntity):
     @callback
     def _refresh(self) -> None:
         self.async_write_ha_state()
+
+
+
+class UfhStatusSensor(DecisionLogSensor):
+    """What the underfloor heating is doing, with every zone and relay."""
+
+    _attr_name = "UFH status"
+    _attr_icon = "mdi:heating-coil"
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(hass, entry)
+        self._attr_unique_id = f"{entry.entry_id}_ufh_status"
+
+    @property
+    def native_value(self) -> str | None:
+        controller = self._controller
+        return None if controller is None else controller.ufh.status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        controller = self._controller
+        return {} if controller is None else controller.ufh.attributes()
+
+
+class UfhHeartbeatSensor(DecisionLogSensor):
+    """Set every minute while the integration is running. The fail-safe
+    automation shuts the underfloor heating down if it goes stale."""
+
+    _attr_name = "Heartbeat"
+    _attr_icon = "mdi:heart-pulse"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(hass, entry)
+        self._attr_unique_id = f"{entry.entry_id}_heartbeat"
+
+    @property
+    def native_value(self):
+        controller = self._controller
+        return None if controller is None else controller.ufh.heartbeat
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {}

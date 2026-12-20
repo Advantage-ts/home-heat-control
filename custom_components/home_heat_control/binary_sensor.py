@@ -21,7 +21,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    async_add_entities([BoilerDemandSensor(hass, entry), HotWaterDemandSensor(hass, entry), ImmersionDemandSensor(hass, entry)], True)
+    async_add_entities([BoilerDemandSensor(hass, entry), HotWaterDemandSensor(hass, entry), ImmersionDemandSensor(hass, entry), UfhLeakLockoutSensor(hass, entry)], True)
 
 
 class BoilerDemandSensor(BinarySensorEntity):
@@ -139,3 +139,28 @@ class ImmersionDemandSensor(BoilerDemandSensor):
             "relay": im.cfg.get("switch"),
             "watch_only": controller.is_watch_only(),
         }
+
+
+
+class UfhLeakLockoutSensor(BoilerDemandSensor):
+    """On while the underfloor heating is locked out after a leak."""
+
+    _attr_name = "UFH leak lockout"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_icon = "mdi:water-alert"
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        super().__init__(hass, entry)
+        self._attr_unique_id = f"{entry.entry_id}_ufh_leak_lockout"
+
+    @property
+    def is_on(self) -> bool | None:
+        controller = self._controller
+        return None if controller is None else controller.ufh.lockout
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        controller = self._controller
+        if controller is None:
+            return {}
+        return {"reason": controller.ufh.lockout_reason}

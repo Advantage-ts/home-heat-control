@@ -184,3 +184,18 @@ immersion_boost:
 immersion_cancel_boost:
   name: Cancel immersion boost
   description: Stop a running immersion boost.
+
+ufh_leak_reset:
+  name: Reset UFH leak lockout
+  description: Clear the underfloor heating leak lockout after a repair. Refused while the leak sensor is wet or not reporting.
+
+update_settings:
+  name: Update settings
+  description: Change some top-level settings and keep the rest. Allowed keys are notify_action, valve_offline_minutes, overheat_margin, overheat_blocks_boiler and ufh. ufh is merged key by key, so {"ufh": {"enabled": true}} keeps its zones.
+  fields:
+    settings:
+      name: Settings
+      required: true
+      example: '{"notify_action": "notify.mobile_app_iphone_jai"}'
+      selector:
+        object:

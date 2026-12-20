@@ -1,0 +1,32 @@
+# Reference copy of the live Home Assistant UI automation (automations.yaml).
+# Do not also load it from a package, or the id will clash.
+id: ufh_leak_reset
+alias: UFH leak reset
+description: Pressing UFH leak reset clears the leak lockout, but only if the leak
+  sensor is dry. If it is still wet the lockout stays and Jason is told.
+mode: single
+triggers:
+- trigger: state
+  entity_id: input_button.ufh_leak_reset
+  not_from:
+  - unavailable
+actions:
+- if:
+  - condition: state
+    entity_id: binary_sensor.ufh_manifold_leak_water_leak
+    state: 'off'
+  then:
+  - action: input_boolean.turn_off
+    target:
+      entity_id: input_boolean.ufh_leak_lockout
+  - action: notify.mobile_app_iphone_jai
+    data:
+      title: UFH leak lockout reset
+      message: The underfloor heating leak lockout has been reset. The pump and actuators
+        can run again.
+  else:
+  - action: notify.mobile_app_iphone_jai
+    data:
+      title: UFH leak lockout NOT reset
+      message: The leak sensor under the manifold is still wet (or not reporting),
+        so the lockout stays on. Dry it and press reset again.

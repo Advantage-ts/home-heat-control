@@ -22,6 +22,7 @@ async def async_setup_entry(
             for room_id, room in (cfg.get(CONF_ROOMS) or {}).items()
             if isinstance(room, dict)
         ]
+        + [UfhLeakResetButton(hass, entry)]
     )
 
 
@@ -44,3 +45,23 @@ class RoomBoostButton(ButtonEntity):
         controller = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get(DATA_CONTROLLER)
         if controller is not None:
             controller.toggle_room_boost(self._room_id)
+
+
+
+class UfhLeakResetButton(ButtonEntity):
+    """Clears the underfloor heating leak lockout, only if the sensor is dry."""
+
+    _attr_has_entity_name = True
+    _attr_icon = "mdi:restart-alert"
+    _attr_name = "UFH leak reset"
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_ufh_leak_reset"
+        self._attr_device_info = hhc_device_info(entry)
+
+    async def async_press(self) -> None:
+        controller = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get(DATA_CONTROLLER)
+        if controller is not None:
+            controller.ufh.leak_reset()

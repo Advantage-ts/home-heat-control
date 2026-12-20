@@ -30,6 +30,14 @@ from .const import (
     SENSOR_MODE_COLDEST,
     CONF_ROOM_BOOST_MINUTES,
     CONF_WATCH_ONLY,
+    CONF_ROOM_LABEL,
+    CONF_VALVE_OFFLINE_MINUTES,
+    DEFAULT_VALVE_OFFLINE_MINUTES,
+    CONF_OVERHEAT_MARGIN,
+    DEFAULT_OVERHEAT_MARGIN,
+    OVERHEAT_RELEASE,
+    CONF_OVERHEAT_BLOCKS_BOILER,
+    DEFAULT_OVERHEAT_BLOCKS_BOILER,
     DEFAULT_ROOM_BOOST_AMOUNT,
     DEFAULT_ROOM_BOOST_MINUTES,
     DECISION_LOG_SIZE,
@@ -245,6 +253,12 @@ class SmartHeatingController:
         # from the runtime state so saving settings never cancels a boost.
         self.room_boosts: dict[str, tuple[float, float]] = {}
 
+        # Valves that dropped off Zigbee, and rooms overheating through a
+        # valve that cannot be closed: entity/room -> reason.
+        self.offline_valves: dict[str, str] = {}
+        self.overheat_rooms: dict[str, str] = {}
+        self._alerts_active: set[str] = set()
+
         from .hot_water import HotWaterController
 
         self.hot_water = HotWaterController(hass, self)
@@ -252,6 +266,10 @@ class SmartHeatingController:
         from .immersion import ImmersionController
 
         self.immersion = ImmersionController(hass, self)
+
+        from .ufh import UfhController
+
+        self.ufh = UfhController(hass, self)
 
         self._apply_config_defaults()
 
@@ -324,6 +342,7 @@ class SmartHeatingController:
         self._unsubscribe_all()
         self.hot_water.async_stop_listeners()
         self.immersion.async_stop_listeners()
+        self.ufh.async_stop_listeners()
 
     def set_enabled(self, enabled: bool) -> None:
         """Controller aktivieren/deaktivieren."""
@@ -356,6 +375,7 @@ class SmartHeatingController:
         # Hot water runs whether or not room heating is enabled.
         self.hot_water.reconfigure()
         self.immersion.reconfigure()
+        self.ufh.reconfigure()
 
         if self._enabled:
             self.hass.async_create_task(self.async_start())
@@ -1251,12 +1271,158 @@ class SmartHeatingController:
             )
         )
 
+    def alert(
+        self, key: str, title: str, message: str, *, critical: bool = False
+    ) -> None:
+        """Raise a safety alert once until it is cleared.
+
+        Alerts are sent even in watch-only mode: they are not commands to the
+        heating, and they are how a fault is noticed."""
+        if key in self._alerts_active:
+            return
+        self._alerts_active.add(key)
+        _LOGGER.warning("%s: %s", title, message)
+        self._record("alert", f"{title}: {message}")
+        self.hass.async_create_task(
+            self.hass.services.async_call(
+                "persistent_notification",
+                "create",
+                {"title": title, "message": message,
+                 "notification_id": f"home_heat_control_{key}"},
+                blocking=False,
+            )
+        )
+        target = str(self.config.get("notify_action") or "")
+        if "." in target:
+            domain, service = target.split(".", 1)
+            data: dict[str, Any] = {"title": title, "message": message}
+            if critical:
+                data["data"] = {"push": {"interruption-level": "critical"}}
+            if self.hass.services.has_service(domain, service):
+                self.hass.async_create_task(
+                    self.hass.services.async_call(domain, service, data, blocking=False)
+                )
+
+    def clear_alert(self, key: str, message: str | None = None) -> None:
+        if key not in self._alerts_active:
+            return
+        self._alerts_active.discard(key)
+        if message:
+            self._record("alert", message)
+        self.hass.async_create_task(
+            self.hass.services.async_call(
+                "persistent_notification",
+                "dismiss",
+                {"notification_id": f"home_heat_control_{key}"},
+                blocking=False,
+            )
+        )
+
+    def valve_offline_reason(self, entity_id: str) -> str | None:
+        """Why a radiator valve cannot be trusted to follow commands."""
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return "missing"
+        if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return state.state
+        limit = self._safe_float(
+            self.config.get(CONF_VALVE_OFFLINE_MINUTES, DEFAULT_VALVE_OFFLINE_MINUTES)
+        )
+        if limit and limit > 0:
+            heard = getattr(state, "last_reported", None) or state.last_updated
+            silent = dt_util.utcnow() - heard
+            if silent.total_seconds() > limit * 60:
+                return f"silent for {int(silent.total_seconds() // 3600)} h"
+        return None
+
+    def _check_valves_and_overheat(
+        self, rooms: dict[str, Any], room_states: dict[str, dict[str, Any]]
+    ) -> None:
+        """Alert on offline valves and find rooms overheating through one."""
+        offline: dict[str, str] = {}
+        for room_id, room in rooms.items():
+            for valve in self._room_thermostats(room):
+                reason = self.valve_offline_reason(valve)
+                if reason:
+                    offline[valve] = reason
+        for valve, reason in offline.items():
+            self.alert(
+                f"valve_offline_{valve}",
+                "Radiator valve offline",
+                f"{valve} is {reason}. Home Assistant cannot open or close it, so "
+                "its room may overheat or go cold. Check its battery and Zigbee "
+                "connection.",
+            )
+        for valve in list(self.offline_valves):
+            if valve not in offline:
+                self.clear_alert(f"valve_offline_{valve}", f"{valve} is back online")
+        self.offline_valves = offline
+
+        margin = self._safe_float(
+            self.config.get(CONF_OVERHEAT_MARGIN, DEFAULT_OVERHEAT_MARGIN)
+        )
+        if margin is None:
+            margin = DEFAULT_OVERHEAT_MARGIN
+        overheat: dict[str, str] = {}
+        for room_id, room in rooms.items():
+            rs = room_states.get(room_id) or {}
+            actual, target = rs.get("actual"), rs.get("target")
+            if actual is None or target is None:
+                continue
+            label = str(room.get(CONF_ROOM_LABEL, room_id))
+            limit = float(target) + margin
+            if label in self.overheat_rooms:
+                limit -= OVERHEAT_RELEASE
+            if actual < limit:
+                continue
+            culprits = []
+            for valve in self._room_thermostats(room):
+                if valve in offline:
+                    culprits.append(f"{valve} offline")
+                else:
+                    st = self.hass.states.get(valve)
+                    if (
+                        st is not None
+                        and rs.get("state") != ROOM_STATE_HEATING
+                        and st.attributes.get("hvac_action") == "heating"
+                    ):
+                        culprits.append(f"{valve} still heating")
+            if culprits:
+                overheat[label] = (
+                    f"{actual:.1f} C against a {float(target):g} C target ("
+                    + ", ".join(culprits) + ")"
+                )
+        for label, why in overheat.items():
+            blocks = bool(self.config.get(
+                CONF_OVERHEAT_BLOCKS_BOILER, DEFAULT_OVERHEAT_BLOCKS_BOILER))
+            self.alert(
+                f"overheat_{label}",
+                f"{label} overheating",
+                f"{label} is {why}. "
+                + ("The boiler is held off until it cools."
+                   if blocks else "Overheat protection is off, so the boiler keeps running."),
+                critical=True,
+            )
+        for label in list(self.overheat_rooms):
+            if label not in overheat:
+                self.clear_alert(f"overheat_{label}", f"{label} no longer overheating")
+        self.overheat_rooms = overheat
+
     def _room_boiler_block_reason(
         self, room_id: str, room: dict[str, Any], actual: float | None
     ) -> str | None:
         """Why a heating room must NOT call the boiler, or None if it may."""
-        if not (self._room_thermostats(room) or self._room_switch_actuators(room)):
+        thermostats = self._room_thermostats(room)
+        has_ufh = self.ufh.room_has_zone(room_id)
+        if not (thermostats or self._room_switch_actuators(room) or has_ufh):
             return "no radiator valve"
+        if (
+            thermostats
+            and not self._room_switch_actuators(room)
+            and not has_ufh
+            and all(self.valve_offline_reason(t) for t in thermostats)
+        ):
+            return "radiator valve offline"
         if actual is None:
             return "no thermometer reading"
         if not (ROOM_TEMP_PLAUSIBLE_MIN <= actual <= ROOM_TEMP_PLAUSIBLE_MAX):
@@ -1277,6 +1443,14 @@ class SmartHeatingController:
 
         if demand and self._is_cooling_active():
             demand, reason = False, "cooling active"
+
+        if (
+            demand
+            and self.overheat_rooms
+            and self.config.get(CONF_OVERHEAT_BLOCKS_BOILER, DEFAULT_OVERHEAT_BLOCKS_BOILER)
+        ):
+            demand = False
+            reason = "overheat protection: " + ", ".join(self.overheat_rooms)
 
         max_run = self._boiler_setting(CONF_BOILER_MAX_RUN_MINUTES, DEFAULT_BOILER_MAX_RUN_MINUTES)
         rest = self._boiler_setting(CONF_BOILER_REST_MINUTES, DEFAULT_BOILER_REST_MINUTES)
@@ -1846,6 +2020,8 @@ class SmartHeatingController:
                         # Safety: target never reached within 2 h – finish to
                         # avoid stale state.
                         self._finish_room_heating_cycle(room)
+
+        self._check_valves_and_overheat(rooms, room_states)
 
         # Any thermostat entity that is already managed as a room thermostat
         # handles its own idle setpoint via the room step (_get_idle_target_for_room).
