@@ -249,13 +249,60 @@ async def test_offline_valve_alerts_and_stops_calling(hass, booleans, freezer):
     )
 
 
-async def test_silent_valve_counts_as_offline(hass, booleans, freezer):
+def probes(calls, valve="climate.millie_radiator"):
+    return [c.data["temperature"] for c in calls
+            if c.domain == "climate" and c.service == "set_temperature"
+            and c.data.get("entity_id") == valve]
+
+
+def answering_trvs(hass, calls):
+    """TRVs that report a new setpoint back, like a reachable Zigbee valve."""
+    async def _answer(call: ServiceCall) -> None:
+        calls.append(call)
+        st = hass.states.get(call.data["entity_id"])
+        hass.states.async_set(st.entity_id, st.state,
+                              {**st.attributes, "temperature": call.data["temperature"]})
+    hass.services.async_register("climate", "set_temperature", _answer)
+
+
+async def test_quiet_valve_is_checked_before_offline(hass, booleans, freezer):
+    """A quiet valve is nudged first; it is only offline if it does not answer."""
     set_world(hass, millie=18.0)
     ctrl = await setup(hass, base_config(valve_offline_minutes=60))
     assert ctrl.boiler_demand is True
     await advance(hass, freezer, minutes=61)
-    assert "climate.millie_radiator" in ctrl.offline_valves
+    assert probes(booleans)[-1] == 5.5  # nudged one step, still shut
+    assert ctrl.offline_valves == {}
+    assert ctrl.boiler_demand is True
+    await advance(hass, freezer, minutes=11)
+    assert ctrl.offline_valves == {"climate.millie_radiator": "not answering"}
     assert ctrl.boiler_demand is False
+    assert probes(booleans)[-1] != 5.5  # Home Heat's own setpoint put back
+    # It reports again: back online.
+    hass.states.async_set("climate.millie_radiator", "auto",
+                          {"current_temperature": 18.5, "temperature": 5.0, "min_temp": 5.0})
+    await advance(hass, freezer, minutes=1)
+    assert ctrl.offline_valves == {}
+    assert ctrl.boiler_demand is True
+
+
+async def test_quiet_valve_that_answers_stays_online(hass, booleans, freezer):
+    set_world(hass, millie=18.0)
+    answering_trvs(hass, booleans)
+    ctrl = await setup(hass, base_config(valve_offline_minutes=60))
+    await advance(hass, freezer, minutes=61)
+    await advance(hass, freezer, minutes=11)
+    assert ctrl.offline_valves == {}
+    assert ctrl.valve_checks["climate.millie_radiator"] == "answered"
+    assert ctrl.boiler_demand is True
+
+
+async def test_watch_only_quiet_valve_counts_as_offline(hass, booleans, freezer):
+    set_world(hass, millie=18.0)
+    ctrl = await setup(hass, base_config(valve_offline_minutes=60, watch_only=True))
+    await advance(hass, freezer, minutes=61)
+    assert ctrl.offline_valves["climate.millie_radiator"].startswith("silent")
+    assert probes(booleans) == []
 
 
 def two_rooms(**extra):
@@ -317,3 +364,36 @@ async def test_valve_still_heating_while_room_idle_counts(hass, booleans, freeze
     ctrl = await setup(hass, two_rooms())
     assert "Millie" in ctrl.overheat_rooms
     assert ctrl.boiler_demand is False
+
+
+async def test_overheating_room_checks_its_valve(hass, booleans, freezer):
+    """The overheat watchdog: a hot room gets its TRV checked; no answer holds
+    the boiler off."""
+    set_world(hass, millie=25.0)
+    office(hass, 18.0)
+    ctrl = await setup(hass, two_rooms())
+    assert 5.5 not in probes(booleans)  # not on the first pass
+    await advance(hass, freezer, minutes=1)
+    assert 5.5 in probes(booleans)
+    assert ctrl.boiler_demand is True  # still waiting for the answer
+    await advance(hass, freezer, minutes=11)
+    assert "Millie" in ctrl.overheat_rooms
+    assert ctrl.boiler_demand is False
+    assert ctrl.boiler_reason.startswith("overheat protection: Millie")
+
+
+async def test_overheating_room_with_answering_valve_keeps_heating(hass, booleans, freezer):
+    set_world(hass, millie=25.0)
+    office(hass, 18.0)
+    answering_trvs(hass, booleans)
+    ctrl = await setup(hass, two_rooms())
+    await advance(hass, freezer, minutes=1)
+    await advance(hass, freezer, minutes=11)
+    assert ctrl.overheat_rooms == {}
+    assert ctrl.boiler_demand is True
+    assert ctrl.valve_checks["climate.millie_radiator"] == "answered"
+    # Checked at most once an hour.
+    await advance(hass, freezer, minutes=30)
+    checks = [d for d in ctrl.decisions
+              if d["kind"] == "valve_check" and d["message"].startswith("Checking")]
+    assert len(checks) == 1

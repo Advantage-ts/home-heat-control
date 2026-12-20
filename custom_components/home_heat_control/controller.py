@@ -36,6 +36,8 @@ from .const import (
     CONF_OVERHEAT_MARGIN,
     DEFAULT_OVERHEAT_MARGIN,
     OVERHEAT_RELEASE,
+    VALVE_PROBE_INTERVAL_SECONDS,
+    VALVE_PROBE_REPLY_SECONDS,
     CONF_OVERHEAT_BLOCKS_BOILER,
     DEFAULT_OVERHEAT_BLOCKS_BOILER,
     DEFAULT_ROOM_BOOST_AMOUNT,
@@ -256,6 +258,12 @@ class SmartHeatingController:
         # Valves that dropped off Zigbee, and rooms overheating through a
         # valve that cannot be closed: entity/room -> reason.
         self.offline_valves: dict[str, str] = {}
+        # Valve checks: pending {valve: {"sent", "value", "restore"}}, the time
+        # of the last check per valve, and valves that failed one (send time).
+        self._probes: dict[str, dict[str, Any]] = {}
+        self._last_probe: dict[str, float] = {}
+        self._probe_failed: dict[str, float] = {}
+        self.valve_checks: dict[str, str] = {}
         self.overheat_rooms: dict[str, str] = {}
         self._alerts_active: set[str] = set()
 
@@ -1318,6 +1326,24 @@ class SmartHeatingController:
             )
         )
 
+    def _valve_silent_minutes(self, state) -> float:
+        heard = getattr(state, "last_reported", None) or state.last_updated
+        return (dt_util.utcnow() - heard).total_seconds() / 60
+
+    def _valve_offline_limit(self) -> float | None:
+        limit = self._safe_float(
+            self.config.get(CONF_VALVE_OFFLINE_MINUTES, DEFAULT_VALVE_OFFLINE_MINUTES)
+        )
+        return limit if limit and limit > 0 else None
+
+    def _can_probe(self, entity_id: str) -> bool:
+        state = self.hass.states.get(entity_id)
+        return (
+            not self.is_watch_only()
+            and state is not None
+            and self._safe_float(state.attributes.get(ATTR_TEMPERATURE)) is not None
+        )
+
     def valve_offline_reason(self, entity_id: str) -> str | None:
         """Why a radiator valve cannot be trusted to follow commands."""
         state = self.hass.states.get(entity_id)
@@ -1325,20 +1351,112 @@ class SmartHeatingController:
             return "missing"
         if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return state.state
-        limit = self._safe_float(
-            self.config.get(CONF_VALVE_OFFLINE_MINUTES, DEFAULT_VALVE_OFFLINE_MINUTES)
-        )
-        if limit and limit > 0:
-            heard = getattr(state, "last_reported", None) or state.last_updated
-            silent = dt_util.utcnow() - heard
-            if silent.total_seconds() > limit * 60:
-                return f"silent for {int(silent.total_seconds() // 3600)} h"
+        failed_at = self._probe_failed.get(entity_id)
+        if failed_at is not None:
+            if state.last_updated.timestamp() > failed_at:
+                self._probe_failed.pop(entity_id, None)
+                # It may have missed our commands: resend them.
+                self._desired_targets.pop(entity_id, None)
+            else:
+                return "not answering"
+        limit = self._valve_offline_limit()
+        if limit and self._valve_silent_minutes(state) > limit:
+            # A valve we can check is only offline once it fails the check.
+            if self._can_probe(entity_id):
+                return None
+            return f"silent for {int(self._valve_silent_minutes(state) // 60)} h"
         return None
+
+    def _probe_valve(self, valve: str, why: str) -> None:
+        """Nudge a valve's setpoint one step and see if it reports back."""
+        state = self.hass.states.get(valve)
+        current = self._safe_float(state.attributes.get(ATTR_TEMPERATURE)) if state else None
+        if current is None:
+            return
+        step = self._thermostat_target_step(valve) or 0.5
+        nudged = current + step
+        if nudged > self._thermostat_max_temp(valve):
+            nudged = current - step
+        now_ts = dt_util.utcnow().timestamp()
+        restore = self._desired_targets.get(valve, current)
+        self._probes[valve] = {"sent": now_ts, "value": nudged, "restore": restore}
+        self._last_probe[valve] = now_ts
+        self.valve_checks[valve] = f"checking ({why})"
+        self._record("valve_check", f"Checking {valve} ({why}): setpoint {current:g} -> {nudged:g}")
+        self._call(CLIMATE_DOMAIN, "set_temperature", {"entity_id": valve, ATTR_TEMPERATURE: nudged})
+
+    def _finish_probe(self, valve: str, answered: bool) -> None:
+        probe = self._probes.pop(valve)
+        if answered:
+            self._probe_failed.pop(valve, None)
+            self.valve_checks[valve] = "answered"
+            self._record("valve_check", f"{valve} answered the check")
+        else:
+            self._probe_failed[valve] = probe["sent"]
+            self.valve_checks[valve] = "did not answer"
+            self._record("valve_check", f"{valve} did not answer within "
+                         f"{VALVE_PROBE_REPLY_SECONDS // 60} min")
+        # Put back the setpoint Home Heat wants now (it may have changed since).
+        restore = self._desired_targets.get(valve, probe["restore"])
+        self._call(CLIMATE_DOMAIN, "set_temperature",
+                   {"entity_id": valve, ATTR_TEMPERATURE: restore})
+
+    def _collect_valve_answers(self) -> None:
+        """Settle pending valve checks: answered, or out of time."""
+        now_ts = dt_util.utcnow().timestamp()
+        for valve, probe in list(self._probes.items()):
+            state = self.hass.states.get(valve)
+            if state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN) \
+                    and state.last_updated.timestamp() >= probe["sent"]:
+                self._finish_probe(valve, True)
+            elif now_ts - probe["sent"] >= VALVE_PROBE_REPLY_SECONDS:
+                self._finish_probe(valve, False)
+
+    def _run_valve_checks(
+        self, rooms: dict[str, Any], room_states: dict[str, dict[str, Any]], margin: float
+    ) -> None:
+        """Start checks on valves in overheating rooms and long-quiet valves."""
+        now_ts = dt_util.utcnow().timestamp()
+        # Not on the first pass: let Home Heat send its own setpoints first.
+        if not self._last_room_states:
+            return
+        if self.is_watch_only():
+            return
+        limit = self._valve_offline_limit()
+        for room_id, room in rooms.items():
+            rs = room_states.get(room_id) or {}
+            actual, target = rs.get("actual"), rs.get("target")
+            hot = (
+                actual is not None and target is not None
+                and float(actual) >= float(target) + margin
+                and rs.get("state") != ROOM_STATE_HEATING
+            )
+            for valve in self._room_thermostats(room):
+                state = self.hass.states.get(valve)
+                if (
+                    state is None
+                    or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+                    or valve in self._probes
+                    or valve in self._probe_failed
+                    or not self._can_probe(valve)
+                    or now_ts - self._last_probe.get(valve, 0.0) < VALVE_PROBE_INTERVAL_SECONDS
+                ):
+                    continue
+                if hot:
+                    self._probe_valve(valve, "room overheating")
+                elif limit and self._valve_silent_minutes(state) > limit:
+                    self._probe_valve(valve, "quiet for a long time")
 
     def _check_valves_and_overheat(
         self, rooms: dict[str, Any], room_states: dict[str, dict[str, Any]]
     ) -> None:
         """Alert on offline valves and find rooms overheating through one."""
+        margin = self._safe_float(
+            self.config.get(CONF_OVERHEAT_MARGIN, DEFAULT_OVERHEAT_MARGIN)
+        )
+        if margin is None:
+            margin = DEFAULT_OVERHEAT_MARGIN
+        self._run_valve_checks(rooms, room_states, margin)
         offline: dict[str, str] = {}
         for room_id, room in rooms.items():
             for valve in self._room_thermostats(room):
@@ -1358,11 +1476,6 @@ class SmartHeatingController:
                 self.clear_alert(f"valve_offline_{valve}", f"{valve} is back online")
         self.offline_valves = offline
 
-        margin = self._safe_float(
-            self.config.get(CONF_OVERHEAT_MARGIN, DEFAULT_OVERHEAT_MARGIN)
-        )
-        if margin is None:
-            margin = DEFAULT_OVERHEAT_MARGIN
         overheat: dict[str, str] = {}
         for room_id, room in rooms.items():
             rs = room_states.get(room_id) or {}
@@ -1920,6 +2033,7 @@ class SmartHeatingController:
             return
 
         rooms = self._active_rooms()
+        self._collect_valve_answers()
 
         boost_delta = self._safe_float(
             self.config.get(CONF_BOOST_DELTA, DEFAULT_BOOST_DELTA)

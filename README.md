@@ -163,10 +163,16 @@ Pump `switch.ufh_pump_relay`, leak sensor `binary_sensor.ufh_manifold_leak_water
 
 ## Offline radiator valves and overheat protection
 
-- A TRV counts as offline when it is missing, `unavailable`/`unknown`, or has
-  not reported for `valve_offline_minutes` (480). Zigbee2MQTT can leave a dead
-  TRV showing its last state for hours, which is what happened to Millie's
-  room on 18 December 2026.
+- A TRV counts as offline when it is missing, `unavailable`/`unknown`, or
+  fails a check. Zigbee2MQTT can leave a dead TRV showing its last state for
+  hours, which is what happened to Millie's room on 18 December 2026.
+- **Valve check (overheat watchdog):** when a room is `overheat_margin` above
+  target and not heating, or a valve has been quiet for `valve_offline_minutes`
+  (480), Home Heat nudges that valve's setpoint up one step (it stays shut) and
+  waits up to 10 minutes for the valve to report it back, then puts the
+  setpoint back. No answer means offline until the valve reports again. Each
+  valve is checked at most once an hour. In watch-only mode nothing is sent,
+  so a valve quiet for `valve_offline_minutes` counts as offline instead.
 - An offline valve raises an alert. A room whose only valves are offline
   cannot call for heat.
 - Overheat: a room at or above target + `overheat_margin` (3 °C) with an

@@ -292,6 +292,15 @@ DEFAULT_ROOM_SENSOR_MODE = SENSOR_MODE_AVERAGE
 CONF_VALVE_OFFLINE_MINUTES = "valve_offline_minutes"
 DEFAULT_VALVE_OFFLINE_MINUTES = 480
 
+# Valve check: Home Assistant skips repeated identical MQTT states, so a quiet
+# TRV may simply have nothing new to say. Before a quiet valve is called
+# offline, and whenever its room overheats, Home Heat nudges its setpoint by
+# one step (still closed) and waits for the valve to report it back. No answer
+# within VALVE_PROBE_REPLY_SECONDS means offline. Each valve is checked at most
+# once per VALVE_PROBE_INTERVAL_SECONDS.
+VALVE_PROBE_REPLY_SECONDS = 600
+VALVE_PROBE_INTERVAL_SECONDS = 3600
+
 # Overheat protection: a room this far above its target, while one of its
 # valves is offline or still reports heating, is overheating through a valve
 # Home Assistant cannot close. The boiler is then held off (whole house) until
