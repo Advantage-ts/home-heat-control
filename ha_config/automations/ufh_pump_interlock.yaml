@@ -1,0 +1,55 @@
+# Reference copy of automation.ufh_pump_interlock as it runs in Home Assistant
+# (created in the UI / automations.yaml, id ufh_pump_interlock, 2026-12-20).
+# There is no physical interlock: this is the only thing stopping the pump
+# running against closed actuators. Do not also load it from a package, or the
+# id will clash.
+id: ufh_pump_interlock
+alias: UFH pump interlock
+description: >-
+  Software interlock (no physical one fitted). The UFH pump may only run while
+  at least one actuator relay (A-1 to A-4) has been on for 3 minutes, i.e. a
+  TA230 is actually open. Otherwise the pump relay is switched off at once and
+  Jason is notified. Re-checked on every change, every 30 seconds and at
+  start-up.
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: switch.ufh_pump_relay
+    to: "on"
+  - trigger: state
+    entity_id:
+      - switch.ufh_a1_actuator
+      - switch.ufh_a2_actuator
+      - switch.ufh_a3_actuator
+      - switch.ufh_a4_actuator
+  - trigger: time_pattern
+    seconds: /30
+  - trigger: homeassistant
+    event: start
+conditions:
+  - condition: state
+    entity_id: switch.ufh_pump_relay
+    state: "on"
+  - condition: not
+    conditions:
+      - condition: state
+        entity_id:
+          - switch.ufh_a1_actuator
+          - switch.ufh_a2_actuator
+          - switch.ufh_a3_actuator
+          - switch.ufh_a4_actuator
+        match: any
+        state: "on"
+        for:
+          minutes: 3
+actions:
+  - action: switch.turn_off
+    target:
+      entity_id: switch.ufh_pump_relay
+  - action: notify.mobile_app_iphone_jai
+    data:
+      title: UFH pump interlock
+      message: >-
+        The underfloor heating pump was on without an actuator open for 3
+        minutes, so it has been switched off.

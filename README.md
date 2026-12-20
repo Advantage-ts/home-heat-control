@@ -131,6 +131,68 @@ Control own `switch.immersion_heater` (turn off any automations that switch it).
 - `binary_sensor.home_heat_immersion_demand` shows the decision, reason, power
   draw and tank temperature.
 
+## Underfloor heating zones
+
+Off by default. Switch on `switch.home_heat_ufh_control` to let Home Heat
+Control own the UFH relays. Defaults (change with `update_settings`, key `ufh`):
+
+| Zone | Room | Actuator relays |
+|---|---|---|
+| dining | `dining` | `switch.ufh_a1_actuator`, `switch.ufh_a2_actuator` |
+| kitchen | `kitchen` | `switch.ufh_a3_actuator`, `switch.ufh_a4_actuator` |
+
+Pump `switch.ufh_pump_relay`, leak sensor `binary_sensor.ufh_manifold_leak_water_leak`.
+
+- A zone calls when its room is heating (not paused, not blocked). Its
+  actuators open first; the pump starts only once an actuator has been on for
+  `open_seconds` (180). The boiler is called through the normal room logic.
+- Shutdown runs boiler off, then pump overrun (up to `pump_overrun_seconds`,
+  300, and only while the boiler may still be hot), then pump off, then the
+  actuators close. Actuators are never closed while the pump is on unless
+  another zone is open.
+- Interlock: the pump is turned off whenever no actuator has been open for 180 s.
+- Leak: a wet sensor latches a lockout (saved across restarts), turns the pump
+  and actuators off, turns on `input_boolean.ufh_leak_lockout` and sends a
+  critical alert. Only `button.home_heat_ufh_leak_reset` or the service
+  `home_heat_control.ufh_leak_reset` clears it, and only when the sensor is dry.
+- A relay that does not answer for `relay_offline_seconds` (120) raises an
+  alert. If the pump relay is unreachable the actuators stay open so the pump
+  can never deadhead.
+- Entities: `sensor.home_heat_ufh_status`, `binary_sensor.home_heat_ufh_leak_lockout`,
+  `button.home_heat_ufh_leak_reset`, `sensor.home_heat_heartbeat`.
+
+## Offline radiator valves and overheat protection
+
+- A TRV counts as offline when it is missing, `unavailable`/`unknown`, or
+  fails a check. Zigbee2MQTT can leave a dead TRV showing its last state for
+  hours, which is what happened to Millie's room on 18 December 2026.
+- **Valve check (overheat watchdog):** when a room is `overheat_margin` above
+  target and not heating, or a valve has been quiet for `valve_offline_minutes`
+  (480), Home Heat nudges that valve's setpoint up one step (it stays shut) and
+  waits up to 10 minutes for the valve to report it back, then puts the
+  setpoint back. No answer means offline until the valve reports again. Each
+  valve is checked at most once an hour. In watch-only mode nothing is sent,
+  so a valve quiet for `valve_offline_minutes` counts as offline instead.
+- An offline valve raises an alert. A room whose only valves are offline
+  cannot call for heat.
+- Overheat: a room at or above target + `overheat_margin` (3 °C) with an
+  offline valve, or a valve still reporting *heating* when the room is not
+  heating, raises a critical alert and (with `switch.home_heat_overheat_protection`
+  on, the default) holds the boiler off until it is 1 °C below that line.
+  This applies to the single boiler circuit only.
+- Alerts are persistent notifications and, if `notify_action` is set, a
+  critical push. They are sent even in watch-only mode.
+
+`home_heat_control.update_settings` sets `notify_action`, `valve_offline_minutes`,
+`overheat_margin`, `overheat_blocks_boiler` and `ufh` (merged key by key).
+
+## Fail-safe automation
+
+`ha_config/automations/home_heat_failsafe.yaml` runs outside the integration.
+If `sensor.home_heat_heartbeat` is older than 3 minutes or unavailable, it
+turns the UFH pump off, then the actuators, boiler, hot water and immersion,
+and sends a critical push. See `ha_config/ufh_native.md`.
+
 ## Install
 
 HACS, Custom repositories, add this repository as an Integration, install, restart

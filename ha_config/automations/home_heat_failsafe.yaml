@@ -1,0 +1,78 @@
+# Fail-safe outside the integration (UI automation, id home_heat_failsafe).
+# Install only after Home Heat Control 1.7.0 is running: it needs
+# sensor.home_heat_heartbeat, which the integration sets every minute.
+#
+# If the heartbeat is missing or more than 3 minutes old (the integration
+# crashed, was unloaded, or Home Assistant is stuck on it), everything the
+# integration drives is switched off: the UFH pump first, then the four
+# actuators, then the boiler, hot water and immersion relays. It repeats
+# every 30 seconds while the integration is down, and notifies only when it
+# actually switches something off.
+#
+# To run the heating by hand without the integration, turn this automation off.
+id: home_heat_failsafe
+alias: Home Heat fail-safe
+description: >-
+  If Home Heat Control stops (heartbeat missing or over 3 minutes old), switch
+  off the UFH pump, then the UFH actuators, then the boiler, hot water and
+  immersion relays, and send an alert.
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: time_pattern
+    seconds: /30
+  - trigger: state
+    entity_id: sensor.home_heat_heartbeat
+    to:
+      - unavailable
+      - unknown
+    for:
+      minutes: 3
+variables:
+  stale: >-
+    {% set s = states.sensor.home_heat_heartbeat %}
+    {% if s is none %}true{% else %}
+    {% set beat = as_datetime(s.state, none) %}
+    {% set since = beat if beat is not none else s.last_changed %}
+    {{ (now() - since).total_seconds() > 180 }}{% endif %}
+conditions:
+  - condition: template
+    value_template: "{{ stale | bool }}"
+  - condition: state
+    entity_id:
+      - switch.ufh_pump_relay
+      - switch.ufh_a1_actuator
+      - switch.ufh_a2_actuator
+      - switch.ufh_a3_actuator
+      - switch.ufh_a4_actuator
+      - switch.central_heating_relay_l1
+      - switch.central_heating_relay_l2
+      - switch.immersion_heater
+    match: any
+    state: "on"
+actions:
+  - action: switch.turn_off
+    target:
+      entity_id: switch.ufh_pump_relay
+  - wait_template: "{{ not is_state('switch.ufh_pump_relay', 'on') }}"
+    timeout: "00:00:15"
+  - action: switch.turn_off
+    target:
+      entity_id:
+        - switch.ufh_a1_actuator
+        - switch.ufh_a2_actuator
+        - switch.ufh_a3_actuator
+        - switch.ufh_a4_actuator
+        - switch.central_heating_relay_l1
+        - switch.central_heating_relay_l2
+        - switch.immersion_heater
+  - action: notify.mobile_app_iphone_jai
+    data:
+      title: Home Heat Control has stopped
+      message: >-
+        The heating integration has not reported for over 3 minutes, so the
+        underfloor pump, actuators, boiler, hot water and immersion have been
+        switched off. Check Settings, Devices and services, Home Heat Control.
+      data:
+        push:
+          interruption-level: critical

@@ -284,3 +284,30 @@ CONF_ROOM_SENSOR_MODE = "sensor_mode"
 SENSOR_MODE_AVERAGE = "average"
 SENSOR_MODE_COLDEST = "coldest"
 DEFAULT_ROOM_SENSOR_MODE = SENSOR_MODE_AVERAGE
+
+# Radiator valves that drop off Zigbee. A valve counts as offline when it is
+# unavailable, or when nothing has been heard from it (Home Assistant's
+# last_reported) for this many minutes. Battery TRVs can go 7 hours without a
+# state change, so the default is generous; 0 turns the silence check off.
+CONF_VALVE_OFFLINE_MINUTES = "valve_offline_minutes"
+DEFAULT_VALVE_OFFLINE_MINUTES = 480
+
+# Valve check: Home Assistant skips repeated identical MQTT states, so a quiet
+# TRV may simply have nothing new to say. Before a quiet valve is called
+# offline, and whenever its room overheats, Home Heat nudges its setpoint by
+# one step (still closed) and waits for the valve to report it back. No answer
+# within VALVE_PROBE_REPLY_SECONDS means offline. Each valve is checked at most
+# once per VALVE_PROBE_INTERVAL_SECONDS.
+VALVE_PROBE_REPLY_SECONDS = 600
+VALVE_PROBE_INTERVAL_SECONDS = 3600
+
+# Overheat protection: a room this far above its target, while one of its
+# valves is offline or still reports heating, is overheating through a valve
+# Home Assistant cannot close. The boiler is then held off (whole house) until
+# the room is OVERHEAT_RELEASE below the trip point, unless
+# overheat_blocks_boiler is off, in which case it only alerts.
+CONF_OVERHEAT_MARGIN = "overheat_margin"
+DEFAULT_OVERHEAT_MARGIN = 3.0
+OVERHEAT_RELEASE = 1.0
+CONF_OVERHEAT_BLOCKS_BOILER = "overheat_blocks_boiler"
+DEFAULT_OVERHEAT_BLOCKS_BOILER = True

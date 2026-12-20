@@ -218,6 +218,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await controller.async_start()
         await controller.hot_water.async_start()
         await controller.immersion.async_start()
+        await controller.ufh.async_start()
 
     if hass.is_running:
         await _start_all()
@@ -743,6 +744,52 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema({vol.Optional("minutes"): vol.All(vol.Coerce(float), vol.Range(min=1, max=240))}),
     )
     hass.services.async_register(DOMAIN, "immersion_cancel_boost", handle_immersion_cancel_boost)
+
+    async def handle_ufh_leak_reset(call: ServiceCall) -> None:
+        for ctrl in _controllers():
+            ctrl.ufh.leak_reset()
+
+    hass.services.async_register(DOMAIN, "ufh_leak_reset", handle_ufh_leak_reset)
+
+    # Top-level settings that update_settings may change. Everything else
+    # (rooms, hot water, ...) has its own service or the panel.
+    settings_keys = {
+        "notify_action", "valve_offline_minutes", "overheat_margin",
+        "overheat_blocks_boiler", "ufh",
+    }
+
+    async def handle_update_settings(call: ServiceCall) -> None:
+        """Change some top-level settings, keeping everything else. `ufh` is
+        merged key by key, so {"ufh": {"enabled": true}} keeps its zones."""
+        target_entry = _get_single_entry(hass)
+        if target_entry is None:
+            return
+        settings = dict(call.data["settings"])
+        unknown = set(settings) - settings_keys
+        if unknown:
+            raise vol.Invalid(
+                f"Unknown settings: {', '.join(sorted(unknown))}. "
+                f"Allowed: {', '.join(sorted(settings_keys))}"
+            )
+        data = hass.data[DOMAIN][target_entry.entry_id]
+        cfg = dict(data["config"])
+        if "ufh" in settings:
+            ufh = dict(cfg.get("ufh") or {})
+            ufh.update(dict(settings.pop("ufh") or {}))
+            cfg["ufh"] = ufh
+        cfg.update(settings)
+        cfg = _normalize_config(cfg)
+        hass.config_entries.async_update_entry(target_entry, data=cfg)
+        data["config"] = cfg
+        data[DATA_CONTROLLER].update_config(cfg)
+        _push_state(hass, cfg)
+
+    hass.services.async_register(
+        DOMAIN,
+        "update_settings",
+        handle_update_settings,
+        schema=vol.Schema({vol.Required("settings"): dict}),
+    )
 
     async def handle_boost_room(call: ServiceCall) -> None:
         for ctrl in _controllers():

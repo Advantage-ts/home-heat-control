@@ -12,6 +12,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     CONF_WATCH_ONLY,
+    CONF_OVERHEAT_BLOCKS_BOILER,
+    DEFAULT_OVERHEAT_BLOCKS_BOILER,
     DEFAULT_WATCH_ONLY,
     CONF_AWAY_ENABLED,
     CONF_VACATION_ENABLED,
@@ -90,6 +92,19 @@ async def async_setup_entry(
         SectionFlagSwitch(
             hass, entry, "immersion", "solar_enabled", False,
             "Immersion solar surplus", "mdi:solar-power", "immersion",
+        ),
+        SectionFlagSwitch(
+            hass, entry, "ufh", "enabled", False,
+            "UFH control", "mdi:heating-coil", "ufh",
+        ),
+        SmartHeatingModeSwitch(
+            hass,
+            entry,
+            config_key=CONF_OVERHEAT_BLOCKS_BOILER,
+            default_value=DEFAULT_OVERHEAT_BLOCKS_BOILER,
+            name="Overheat protection",
+            unique_suffix="overheat_protection",
+            icon="mdi:thermometer-alert",
         ),
     ]
 
