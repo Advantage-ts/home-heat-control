@@ -24,9 +24,14 @@ away and the pump keeps going through the other zone.
 - It only starts when a calling zone has been open for 3 minutes.
 - Actuators only close once the pump is off, or while the other zone is still
   open.
-- The **UFH pump interlock** automation turns the pump off at once if it is ever
-  on with both zones' relays off or unavailable, whatever turned it on, and
-  sends a notification.
+- The **UFH pump interlock** (`automation.ufh_pump_interlock`, live in Home
+  Assistant since 2026-12-20, copy in `automations/ufh_pump_interlock.yaml`)
+  is the only interlock, because none is fitted physically. Whatever turns the
+  pump relay on, it is switched off within a second unless at least one
+  actuator relay has been on for 3 minutes, and you get a notification. It
+  checks on every change, every 30 seconds and at start-up. It was tested
+  with the pump unplugged: switched on by hand with all actuators closed, the
+  relay was off again 0.07 s later.
 - If the pump relay will not turn off, the actuators stay open and you get a
   notification.
 
@@ -74,8 +79,10 @@ only Dining paired.
 | `binary_sensor.ufh_kitchen_loops_open` / `ufh_dining_loops_open` | On once the zone's relays have been on for 3 minutes |
 | `binary_sensor.ufh_pump_permitted` | UFH enabled and a calling zone is open |
 | `automation.ufh_sequencer` | Opens, pumps and shuts down in order |
-| `automation.ufh_pump_interlock` | Pump off if all actuators are off |
 | `automation.ufh_manifold_leak_trip` | Leak response |
+
+The pump interlock is not part of the package. It is a UI automation that is
+already live (see above).
 
 Notifications go to `notify.mobile_app_iphone_jai`.
 
@@ -137,7 +144,7 @@ With UFH enabled and Home Heat idle, turn on `input_boolean.ufh_dining_call`.
 `switch.ufh_a1_actuator` and `_a2_` come on at once, and `switch.ufh_pump_relay`
 follows about 3 minutes later. Turn the call off. With the boiler off, the pump
 stops within a minute and the actuators follow. Turn the pump relay on by hand
-with both zones closed, and the interlock switches it off again.
+with the actuators closed, and the interlock switches it off again.
 Home Heat may switch the call back while you test. Switch on
 `switch.home_heat_watch_only` for the test, or test while the rooms are
 satisfied.

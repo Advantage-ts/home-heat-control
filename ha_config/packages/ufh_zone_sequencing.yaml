@@ -8,8 +8,10 @@
 #   start:  zone calls -> its actuators open -> after 3 min open, pump on
 #   stop:   boiler off -> pump off -> actuators close
 #
-# The pump never runs unless at least one actuator relay is on, and stops at
-# once if every actuator relay is off (interlock). See ha_config/ufh_sequencing.md.
+# The pump only starts once a calling zone has been open 3 minutes. The pump
+# interlock itself is a UI automation (automation.ufh_pump_interlock, copy in
+# ha_config/automations/ufh_pump_interlock.yaml), already live in Home
+# Assistant, so it is not repeated here. See ha_config/ufh_sequencing.md.
 #
 # Real relays (Sonoff ZBMINIR2, one per actuator plus the pump) are only named
 # in the three switch groups below. Change the member lists there if the
@@ -273,49 +275,6 @@ automation:
           - action: switch.turn_off
             target:
               entity_id: switch.ufh_dining_actuators
-
-  - id: ufh_pump_interlock
-    alias: UFH pump interlock
-    description: >
-      Stops the pump at once if it is on while every actuator relay is off or
-      unavailable, whatever turned it on.
-    mode: single
-    max_exceeded: silent
-    triggers:
-      - trigger: homeassistant
-        event: start
-      - trigger: time_pattern
-        minutes: /1
-      - trigger: state
-        entity_id: switch.ufh_pump
-        to: "on"
-      - trigger: state
-        entity_id:
-          - switch.ufh_kitchen_actuators
-          - switch.ufh_dining_actuators
-        from: "on"
-    conditions:
-      - condition: state
-        entity_id: switch.ufh_pump
-        state: "on"
-      - condition: not
-        conditions:
-          - condition: state
-            entity_id: switch.ufh_kitchen_actuators
-            state: "on"
-          - condition: state
-            entity_id: switch.ufh_dining_actuators
-            state: "on"
-    actions:
-      - action: switch.turn_off
-        target:
-          entity_id: switch.ufh_pump
-      - action: notify.mobile_app_iphone_jai
-        data:
-          title: UFH pump interlock
-          message: >
-            The underfloor heating pump was on with every actuator closed,
-            so it has been switched off.
 
   - id: ufh_leak_trip
     alias: UFH manifold leak trip
