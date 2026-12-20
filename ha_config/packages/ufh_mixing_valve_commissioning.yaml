@@ -1,0 +1,163 @@
+# Underfloor heating: mixing valve commissioning tracker
+#
+# The thermostatic mixing valve on the kitchen/dining manifold is set by hand.
+# Home Assistant only tracks the schedule and reminds you each morning:
+#   day 1 = 35 °C, then +2 °C a day, until the final target (if set) or until
+#   you mark commissioning complete.
+#
+# Install: copy this file to /config/packages/ (see ha_config/README.md).
+
+input_boolean:
+  ufh_commissioning_active:
+    name: UFH commissioning in progress
+    icon: mdi:thermometer-chevron-up
+    # No "initial": the state is restored after a restart.
+    # Turn off to mark commissioning complete.
+
+input_datetime:
+  ufh_commissioning_start:
+    name: UFH commissioning start date
+    icon: mdi:calendar-start
+    has_date: true
+    has_time: false
+  ufh_commissioning_reminder_time:
+    name: UFH commissioning reminder time
+    icon: mdi:alarm
+    has_date: false
+    has_time: true
+
+input_number:
+  ufh_commissioning_final_target:
+    name: UFH commissioning final target
+    icon: mdi:thermometer-check
+    # 0 = no final target: keep rising 2 °C a day until you mark it complete.
+    min: 0
+    max: 55
+    step: 1
+    mode: box
+    unit_of_measurement: "°C"
+
+template:
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+      - trigger: time
+        at: "00:00:05"
+      - trigger: state
+        entity_id:
+          - input_boolean.ufh_commissioning_active
+          - input_datetime.ufh_commissioning_start
+          - input_number.ufh_commissioning_final_target
+    actions:
+      - variables:
+          start_temp: 35
+          step: 2
+          # Never suggest more than this, whatever the final target says.
+          ceiling: 55
+          active: "{{ is_state('input_boolean.ufh_commissioning_active', 'on') }}"
+          start_raw: "{{ states('input_datetime.ufh_commissioning_start') }}"
+          start_date: "{{ start_raw if start_raw not in ['unknown', 'unavailable', ''] else none }}"
+          day: >
+            {{ ((now().date() - (start_date | as_datetime).date()).days + 1)
+               if start_date else 0 }}
+          final: "{{ states('input_number.ufh_commissioning_final_target') | float(0) }}"
+          cap: "{{ ([final, ceiling] | min) if final > 0 else ceiling }}"
+          target: "{{ ([start_temp + step * (day - 1), cap] | min) if day >= 1 else none }}"
+          yesterday: "{{ ([start_temp + step * (day - 2), cap] | min) if day >= 2 else none }}"
+          tomorrow: "{{ ([start_temp + step * day, cap] | min) if day >= 1 else start_temp }}"
+          status: >
+            {% if not active %}complete
+            {% elif day < 1 %}not_started
+            {% elif target >= cap and final > 0 %}final_target_reached
+            {% elif target >= cap %}ceiling_reached
+            {% else %}rising{% endif %}
+    sensor:
+      - name: UFH mixing valve target today
+        unique_id: ufh_mixing_valve_target_today
+        icon: mdi:valve
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ target if active and day >= 1 else none }}"
+        attributes:
+          status: "{{ status | trim }}"
+          day: "{{ day if active and day >= 1 else none }}"
+          start_date: "{{ start_date }}"
+          yesterday: "{{ yesterday if active else none }}"
+          tomorrow: "{{ tomorrow if active else none }}"
+          final_target: "{{ final if final > 0 else none }}"
+          ceiling: "{{ ceiling }}"
+
+automation:
+  - id: ufh_commissioning_morning_reminder
+    alias: UFH commissioning morning reminder
+    description: >
+      Each morning during mixing valve commissioning, tell Jason what to set the
+      valve to today. The "Mark complete" button on the notification turns off
+      input_boolean.ufh_commissioning_active.
+    mode: single
+    triggers:
+      - trigger: time
+        at: input_datetime.ufh_commissioning_reminder_time
+        id: reminder
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: UFH_COMMISSIONING_COMPLETE
+        id: complete
+    variables:
+      notify_action: notify.mobile_app_iphone_jai
+      sensor: sensor.ufh_mixing_valve_target_today
+      target: "{{ states(sensor) }}"
+      day: "{{ state_attr(sensor, 'day') }}"
+      yesterday: "{{ state_attr(sensor, 'yesterday') }}"
+      tomorrow: "{{ state_attr(sensor, 'tomorrow') }}"
+      status: "{{ state_attr(sensor, 'status') }}"
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: complete
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ufh_commissioning_active
+              - action: "{{ notify_action }}"
+                data:
+                  title: UFH commissioning complete
+                  message: Daily mixing valve reminders have stopped.
+          - conditions:
+              - condition: trigger
+                id: reminder
+              - condition: state
+                entity_id: input_boolean.ufh_commissioning_active
+                state: "on"
+              - condition: template
+                note: Sensor has a number only once commissioning has started.
+                value_template: "{{ is_number(target) }}"
+              - condition: template
+                note: >
+                  Once the top is reached, send one last reminder on the first
+                  day at the top and then stay quiet.
+                value_template: >
+                  {{ status == 'rising' or yesterday is none
+                     or (target | float) > (yesterday | float) }}
+            sequence:
+              - variables:
+                  at_top: "{{ status in ['final_target_reached', 'ceiling_reached'] }}"
+                  message: >
+                    {% if day | int == 1 %}Day 1: set the mixing valve to {{ target | int }} °C.
+                    {% else %}Day {{ day }}: raise the mixing valve from {{ yesterday | int }} °C to {{ target | int }} °C.
+                    {% endif %}
+                    {%- if at_top %} This is the final setting. Hold it and tap Mark complete when you are happy.
+                    {%- else %} Tomorrow: {{ tomorrow | int }} °C.{% endif %}
+              - action: "{{ notify_action }}"
+                data:
+                  title: UFH mixing valve
+                  message: "{{ message | trim }}"
+                  data:
+                    tag: ufh_commissioning
+                    actions:
+                      - action: UFH_COMMISSIONING_COMPLETE
+                        title: Mark complete
