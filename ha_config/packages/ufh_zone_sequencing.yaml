@@ -11,7 +11,8 @@
 # The pump only starts once a calling zone has been open 3 minutes. The pump
 # interlock itself is a UI automation (automation.ufh_pump_interlock, copy in
 # ha_config/automations/ufh_pump_interlock.yaml), already live in Home
-# Assistant, so it is not repeated here. See ha_config/ufh_sequencing.md.
+# Assistant, so it is not repeated here. The same goes for the leak trip
+# (automation.ufh_manifold_leak_trip, copy in ha_config/automations/). See ha_config/ufh_sequencing.md.
 #
 # Real relays (Sonoff ZBMINIR2, one per actuator plus the pump) are only named
 # in the three switch groups below. Change the member lists there if the
@@ -275,38 +276,3 @@ automation:
           - action: switch.turn_off
             target:
               entity_id: switch.ufh_dining_actuators
-
-  - id: ufh_leak_trip
-    alias: UFH manifold leak trip
-    description: >
-      Water under the manifold: turn UFH off, stop the pump and close every
-      actuator. UFH stays off until you turn UFH enabled back on.
-    mode: single
-    triggers:
-      - trigger: state
-        entity_id: binary_sensor.ufh_manifold_leak_water_leak
-        to: "on"
-    actions:
-      - action: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.ufh_enabled
-      - action: switch.turn_off
-        target:
-          entity_id: switch.ufh_pump
-      - wait_template: "{{ not is_state('switch.ufh_pump', 'on') }}"
-        timeout: "00:00:15"
-      - action: switch.turn_off
-        target:
-          entity_id:
-            - switch.ufh_kitchen_actuators
-            - switch.ufh_dining_actuators
-      - action: notify.mobile_app_iphone_jai
-        data:
-          title: Leak under the UFH manifold
-          message: >
-            Water detected under the kitchen manifold. Underfloor heating is
-            off, the pump is stopped and the actuators are closing. Turn
-            UFH enabled back on once it is dry.
-          data:
-            push:
-              interruption-level: critical

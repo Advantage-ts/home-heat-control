@@ -44,7 +44,8 @@ limit stat on the mixed flow stays in series with the pump whatever Home
 Assistant does.
 
 **Leak.** If the leak sensor under the manifold sees water, the **UFH manifold
-leak trip** turns off `input_boolean.ufh_enabled`, stops the pump, closes all
+leak trip** (`automation.ufh_manifold_leak_trip`, live in Home Assistant since
+2026-12-20, copy in `automations/ufh_manifold_leak_trip.yaml`) turns off `input_boolean.ufh_enabled`, stops the pump, closes all
 four actuators and sends a critical notification. Underfloor heating stays off
 until you turn **UFH enabled** back on. The boiler is left to Home Heat.
 
@@ -79,10 +80,11 @@ only Dining paired.
 | `binary_sensor.ufh_kitchen_loops_open` / `ufh_dining_loops_open` | On once the zone's relays have been on for 3 minutes |
 | `binary_sensor.ufh_pump_permitted` | UFH enabled and a calling zone is open |
 | `automation.ufh_sequencer` | Opens, pumps and shuts down in order |
-| `automation.ufh_manifold_leak_trip` | Leak response |
 
-The pump interlock is not part of the package. It is a UI automation that is
-already live (see above).
+The pump interlock and the leak trip aren't part of the package. They're UI
+automations that are already live (see above). Before installing the package,
+delete the temporary `automation.ufh_pump_start_commissioning_test`, which
+starts the pump 3 minutes after any actuator relay comes on.
 
 Notifications go to `notify.mobile_app_iphone_jai`.
 
