@@ -1,0 +1,353 @@
+# Kitchen and dining underfloor heating: actuator, pump and boiler sequencing.
+#
+# Home Heat Control decides when each zone needs heat. It switches a "call"
+# input_boolean per zone (the room's switch_actuators) and fires the boiler
+# itself through switch.central_heating_relay_l1. This package turns the
+# zone calls into a safe order on the real relays:
+#
+#   start:  zone calls -> its actuators open -> after 3 min open, pump on
+#   stop:   boiler off -> pump off -> actuators close
+#
+# The pump never runs unless at least one actuator relay is on, and stops at
+# once if every actuator relay is off (interlock). See ha_config/ufh_sequencing.md.
+#
+# Real relays (Sonoff ZBMINIR2, one per actuator plus the pump) are only named
+# in the three switch groups below. Change the member lists there if the
+# Zigbee2MQTT names differ.
+
+input_boolean:
+  ufh_enabled:
+    name: UFH enabled
+    icon: mdi:heating-coil
+    # No initial: value is restored after a restart. Starts off the first time.
+  ufh_kitchen_call:
+    name: UFH kitchen call
+    icon: mdi:fire
+  ufh_dining_call:
+    name: UFH dining call
+    icon: mdi:fire
+
+switch:
+  - platform: group
+    name: UFH kitchen actuators
+    unique_id: ufh_kitchen_actuators
+    # Zone 1 Kitchen: loops A-3 (20 m) and A-4 (50 m). On if any member is on.
+    entities:
+      - switch.ufh_a3_actuator
+      - switch.ufh_a4_actuator
+  - platform: group
+    name: UFH dining actuators
+    unique_id: ufh_dining_actuators
+    # Zone 2 Dining: loops A-1 (49 m) and A-2 (45 m).
+    entities:
+      - switch.ufh_a1_actuator
+      - switch.ufh_a2_actuator
+  - platform: group
+    name: UFH pump
+    unique_id: ufh_pump
+    # Grundfos UPM3 relay. The hardwired high limit stat stays in series.
+    entities:
+      - switch.ufh_pump_relay
+
+template:
+  - binary_sensor:
+      # A TA230 takes about 3 minutes to open. These only turn on once a
+      # zone's relays have been on for 3 minutes without a break. After a
+      # restart the 3 minutes start again, so the pump can never start early.
+      - name: UFH kitchen loops open
+        unique_id: ufh_kitchen_loops_open
+        icon: mdi:valve-open
+        state: "{{ is_state('switch.ufh_kitchen_actuators', 'on') }}"
+        delay_on: "00:03:00"
+      - name: UFH dining loops open
+        unique_id: ufh_dining_loops_open
+        icon: mdi:valve-open
+        state: "{{ is_state('switch.ufh_dining_actuators', 'on') }}"
+        delay_on: "00:03:00"
+      # Pump may run: UFH enabled and a calling zone has its loops open.
+      - name: UFH pump permitted
+        unique_id: ufh_pump_permitted
+        icon: mdi:pump
+        state: >
+          {{ is_state('input_boolean.ufh_enabled', 'on')
+             and ((is_state('input_boolean.ufh_kitchen_call', 'on')
+                   and is_state('binary_sensor.ufh_kitchen_loops_open', 'on'))
+               or (is_state('input_boolean.ufh_dining_call', 'on')
+                   and is_state('binary_sensor.ufh_dining_loops_open', 'on'))) }}
+
+automation:
+  - id: ufh_sequencer
+    alias: UFH sequencer
+    description: >
+      Opens zone actuators on a call, starts the pump once a calling zone has
+      been open 3 minutes, and shuts down boiler first, then pump, then
+      actuators. Re-checks every minute and at start-up, so it recovers from
+      restarts and lost Zigbee commands.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: /1
+      - trigger: state
+        entity_id:
+          - input_boolean.ufh_enabled
+          - input_boolean.ufh_kitchen_call
+          - input_boolean.ufh_dining_call
+          - binary_sensor.ufh_pump_permitted
+          - switch.ufh_kitchen_actuators
+          - switch.ufh_dining_actuators
+          - switch.ufh_pump
+          - switch.central_heating_relay_l1
+    variables:
+      # Pump keeps running this long after the zones stop calling if the
+      # boiler is still firing (for example during its minimum on time).
+      pump_overrun_seconds: 300
+      notify_action: notify.mobile_app_iphone_jai
+    actions:
+      # 1. Open the actuators of every calling zone.
+      - alias: Open kitchen actuators on call
+        if:
+          - condition: state
+            entity_id: input_boolean.ufh_enabled
+            state: "on"
+          - condition: state
+            entity_id: input_boolean.ufh_kitchen_call
+            state: "on"
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: switch.ufh_kitchen_actuators
+                state: "on"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.ufh_kitchen_actuators
+      - alias: Open dining actuators on call
+        if:
+          - condition: state
+            entity_id: input_boolean.ufh_enabled
+            state: "on"
+          - condition: state
+            entity_id: input_boolean.ufh_dining_call
+            state: "on"
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: switch.ufh_dining_actuators
+                state: "on"
+        then:
+          - action: switch.turn_on
+            target:
+              entity_id: switch.ufh_dining_actuators
+
+      # 2. Pump.
+      - alias: Start or stop the pump
+        choose:
+          - alias: Start pump once a calling zone is open
+            conditions:
+              - condition: state
+                entity_id: binary_sensor.ufh_pump_permitted
+                state: "on"
+              - condition: not
+                conditions:
+                  - condition: state
+                    entity_id: switch.ufh_pump
+                    state: "on"
+            sequence:
+              - action: switch.turn_on
+                target:
+                  entity_id: switch.ufh_pump
+          - alias: Stop pump after the boiler (or after the overrun)
+            conditions:
+              - condition: state
+                entity_id: binary_sensor.ufh_pump_permitted
+                state: "off"
+              - condition: state
+                entity_id: switch.ufh_pump
+                state: "on"
+              - condition: or
+                conditions:
+                  - condition: not
+                    conditions:
+                      - condition: state
+                        entity_id: switch.central_heating_relay_l1
+                        state: "on"
+                  - condition: state
+                    entity_id: binary_sensor.ufh_pump_permitted
+                    state: "off"
+                    for:
+                      seconds: "{{ pump_overrun_seconds }}"
+            sequence:
+              - action: switch.turn_off
+                target:
+                  entity_id: switch.ufh_pump
+              - wait_template: "{{ not is_state('switch.ufh_pump', 'on') }}"
+                timeout: "00:00:30"
+              - if:
+                  - condition: state
+                    entity_id: switch.ufh_pump
+                    state: "on"
+                then:
+                  # Leave the actuators open: a running pump against closed
+                  # loops is the one state to avoid. Retried every minute.
+                  - action: "{{ notify_action }}"
+                    data:
+                      title: UFH pump did not stop
+                      message: >
+                        The underfloor heating pump relay did not turn off.
+                        The actuators are being kept open until it does.
+
+      # 3. Close the actuators of zones that no longer call. Only once the
+      #    pump is off, or while the other zone is calling and open so the
+      #    pump still has somewhere to push.
+      - alias: Close kitchen actuators
+        if:
+          - condition: state
+            entity_id: switch.ufh_kitchen_actuators
+            state: "on"
+          - condition: or
+            conditions:
+              - condition: state
+                entity_id: input_boolean.ufh_kitchen_call
+                state: "off"
+              - condition: state
+                entity_id: input_boolean.ufh_enabled
+                state: "off"
+          - condition: or
+            conditions:
+              - condition: not
+                conditions:
+                  - condition: state
+                    entity_id: switch.ufh_pump
+                    state: "on"
+              - condition: and
+                conditions:
+                  - condition: state
+                    entity_id: input_boolean.ufh_enabled
+                    state: "on"
+                  - condition: state
+                    entity_id: input_boolean.ufh_dining_call
+                    state: "on"
+                  - condition: state
+                    entity_id: binary_sensor.ufh_dining_loops_open
+                    state: "on"
+        then:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.ufh_kitchen_actuators
+      - alias: Close dining actuators
+        if:
+          - condition: state
+            entity_id: switch.ufh_dining_actuators
+            state: "on"
+          - condition: or
+            conditions:
+              - condition: state
+                entity_id: input_boolean.ufh_dining_call
+                state: "off"
+              - condition: state
+                entity_id: input_boolean.ufh_enabled
+                state: "off"
+          - condition: or
+            conditions:
+              - condition: not
+                conditions:
+                  - condition: state
+                    entity_id: switch.ufh_pump
+                    state: "on"
+              - condition: and
+                conditions:
+                  - condition: state
+                    entity_id: input_boolean.ufh_enabled
+                    state: "on"
+                  - condition: state
+                    entity_id: input_boolean.ufh_kitchen_call
+                    state: "on"
+                  - condition: state
+                    entity_id: binary_sensor.ufh_kitchen_loops_open
+                    state: "on"
+        then:
+          - action: switch.turn_off
+            target:
+              entity_id: switch.ufh_dining_actuators
+
+  - id: ufh_pump_interlock
+    alias: UFH pump interlock
+    description: >
+      Stops the pump at once if it is on while every actuator relay is off or
+      unavailable, whatever turned it on.
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: /1
+      - trigger: state
+        entity_id: switch.ufh_pump
+        to: "on"
+      - trigger: state
+        entity_id:
+          - switch.ufh_kitchen_actuators
+          - switch.ufh_dining_actuators
+        from: "on"
+    conditions:
+      - condition: state
+        entity_id: switch.ufh_pump
+        state: "on"
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: switch.ufh_kitchen_actuators
+            state: "on"
+          - condition: state
+            entity_id: switch.ufh_dining_actuators
+            state: "on"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.ufh_pump
+      - action: notify.mobile_app_iphone_jai
+        data:
+          title: UFH pump interlock
+          message: >
+            The underfloor heating pump was on with every actuator closed,
+            so it has been switched off.
+
+  - id: ufh_leak_trip
+    alias: UFH manifold leak trip
+    description: >
+      Water under the manifold: turn UFH off, stop the pump and close every
+      actuator. UFH stays off until you turn UFH enabled back on.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ufh_manifold_leak_water_leak
+        to: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ufh_enabled
+      - action: switch.turn_off
+        target:
+          entity_id: switch.ufh_pump
+      - wait_template: "{{ not is_state('switch.ufh_pump', 'on') }}"
+        timeout: "00:00:15"
+      - action: switch.turn_off
+        target:
+          entity_id:
+            - switch.ufh_kitchen_actuators
+            - switch.ufh_dining_actuators
+      - action: notify.mobile_app_iphone_jai
+        data:
+          title: Leak under the UFH manifold
+          message: >
+            Water detected under the kitchen manifold. Underfloor heating is
+            off, the pump is stopped and the actuators are closing. Turn
+            UFH enabled back on once it is dry.
+          data:
+            push:
+              interruption-level: critical
