@@ -178,8 +178,8 @@ Pump `switch.ufh_pump_relay`, leak sensor `binary_sensor.ufh_manifold_leak_water
 - An offline valve raises an alert. A room whose only valves are offline
   cannot call for heat.
 - Overheat: a room at or above target + `overheat_margin` (3 °C) with an
-  offline valve, or a valve still reporting *heating* when the room is not
-  heating, raises a critical alert and (with `switch.home_heat_overheat_protection`
+  offline valve, or a valve still reporting *heating* 15 minutes after the
+  room stopped wanting heat (so a night setback is not a fault), raises a critical alert and (with `switch.home_heat_overheat_protection`
   on, the default) holds the boiler off until it is 1 °C below that line.
   This applies to the single boiler circuit only.
 - Alerts are persistent notifications and, if `notify_action` is set, a

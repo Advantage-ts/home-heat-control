@@ -366,6 +366,14 @@ async def test_valve_still_heating_while_room_idle_counts(hass, booleans, freeze
         {"current_temperature": 30.0, "temperature": 30.0, "hvac_action": "heating", "min_temp": 5.0},
     )
     ctrl = await setup(hass, two_rooms())
+    assert ctrl.overheat_rooms == {}  # give it time to close first
+    await advance(hass, freezer, minutes=16)
+    # Keep it stuck open: the mock does not move the valve.
+    hass.states.async_set(
+        "climate.millie_radiator", "heat",
+        {"current_temperature": 30.0, "temperature": 30.0, "hvac_action": "heating", "min_temp": 5.0},
+    )
+    await advance(hass, freezer, minutes=1)
     assert "Millie" in ctrl.overheat_rooms
     assert ctrl.boiler_demand is False
 
@@ -427,3 +435,31 @@ async def test_restart_blip_raises_no_valve_alert(hass, booleans, freezer):
     assert ctrl.offline_valves == {}
     await advance(hass, freezer, minutes=6)
     assert "climate.millie_radiator" in ctrl.offline_valves
+
+
+async def test_night_setback_is_not_overheating(hass, booleans, freezer):
+    """22:30 on 20 Dec: the target dropped to the night value while a valve
+    was still open from heating. A setback is not a fault."""
+    set_world(hass, millie=18.0)
+    office(hass, 18.0)
+    ctrl = await setup(hass, two_rooms())
+    await advance(hass, freezer, minutes=20)
+    assert ctrl.boiler_demand is True  # Millie heating, valve open
+    hass.states.async_set(
+        "climate.millie_radiator", "heat",
+        {"current_temperature": 22.0, "temperature": 30.0, "hvac_action": "heating", "min_temp": 5.0},
+    )
+    hass.states.async_set("sensor.millie_temp", "25.0")  # room now well above target
+    await advance(hass, freezer, minutes=1)
+    assert ctrl.overheat_rooms == {}
+    # The valve closes within a few minutes as normal: still nothing.
+    hass.states.async_set(
+        "climate.millie_radiator", "auto",
+        {"current_temperature": 22.0, "temperature": 5.0, "hvac_action": "idle", "min_temp": 5.0},
+    )
+    await advance(hass, freezer, minutes=20)
+    assert ctrl.overheat_rooms == {}
+    assert not any(
+        c.domain == "persistent_notification" and "overheating" in str(c.data.get("title"))
+        for c in booleans
+    )

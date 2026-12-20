@@ -305,6 +305,12 @@ VALVE_PROBE_REPLY_SECONDS = 600
 # offline once it has been unavailable, unknown or missing for this long (also
 # counted from Home Heat's own start), and no valve is checked before then.
 VALVE_OFFLINE_GRACE_SECONDS = 600
+
+# A valve "still heating" only counts towards overheat protection once its
+# room has stopped wanting heat for this long. A schedule change (say 19 C to
+# a 13 C night target) leaves a valve that was rightly open a moment ago
+# reporting heating for a few minutes while it closes.
+STILL_HEATING_GRACE_SECONDS = 900
 VALVE_PROBE_INTERVAL_SECONDS = 3600
 
 # Overheat protection: a room this far above its target, while one of its
