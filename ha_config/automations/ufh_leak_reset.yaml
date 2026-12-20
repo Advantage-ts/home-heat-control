@@ -19,6 +19,8 @@ actions:
   - action: input_boolean.turn_off
     target:
       entity_id: input_boolean.ufh_leak_lockout
+  - action: home_heat_control.ufh_leak_reset
+    continue_on_error: true
   - action: notify.mobile_app_iphone_jai
     data:
       title: UFH leak lockout reset

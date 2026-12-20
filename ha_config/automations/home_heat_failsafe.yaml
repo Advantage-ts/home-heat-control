@@ -1,6 +1,7 @@
 # Fail-safe outside the integration (UI automation, id home_heat_failsafe).
 # Install only after Home Heat Control 1.7.0 is running: it needs
-# sensor.home_heat_heartbeat, which the integration sets every minute.
+# sensor.boiler_cupboard_home_heat_heartbeat (the Home Heat device is in the
+# Boiler cupboard area, so HA prefixes its new entity ids), set every minute.
 #
 # If the heartbeat is missing or more than 3 minutes old (the integration
 # crashed, was unloaded, or Home Assistant is stuck on it), everything the
@@ -22,7 +23,7 @@ triggers:
   - trigger: time_pattern
     seconds: /30
   - trigger: state
-    entity_id: sensor.home_heat_heartbeat
+    entity_id: sensor.boiler_cupboard_home_heat_heartbeat
     to:
       - unavailable
       - unknown
@@ -30,7 +31,7 @@ triggers:
       minutes: 3
 variables:
   stale: >-
-    {% set s = states.sensor.home_heat_heartbeat %}
+    {% set s = states.sensor.boiler_cupboard_home_heat_heartbeat %}
     {% if s is none %}true{% else %}
     {% set beat = as_datetime(s.state, none) %}
     {% set since = beat if beat is not none else s.last_changed %}
