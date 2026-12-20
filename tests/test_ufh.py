@@ -240,6 +240,8 @@ async def test_offline_valve_alerts_and_stops_calling(hass, booleans, freezer):
     set_world(hass, millie=18.0)
     hass.states.async_set("climate.millie_radiator", "unavailable")
     ctrl = await setup(hass, base_config())
+    assert ctrl.offline_valves == {}  # could just be a restart: wait
+    await advance(hass, freezer, minutes=11)
     assert ctrl.boiler_demand is False
     assert ctrl.boiler_blocked_rooms == {"Millie": "radiator valve offline"}
     assert "climate.millie_radiator" in ctrl.offline_valves
@@ -326,6 +328,7 @@ async def test_overheat_through_offline_valve_holds_boiler(hass, booleans, freez
     office(hass, 18.0)  # office calls for heat
     hass.states.async_set("climate.millie_radiator", "unavailable")
     ctrl = await setup(hass, two_rooms())
+    await advance(hass, freezer, minutes=11)
     assert ctrl.boiler_demand is False
     assert ctrl.boiler_reason.startswith("overheat protection: Millie")
     # Cooling below trip point minus 1 C releases it.
@@ -342,6 +345,7 @@ async def test_overheat_protection_can_be_turned_off(hass, booleans, freezer):
     office(hass, 18.0)
     hass.states.async_set("climate.millie_radiator", "unavailable")
     ctrl = await setup(hass, two_rooms(overheat_blocks_boiler=False))
+    await advance(hass, freezer, minutes=11)
     assert ctrl.boiler_demand is True
     assert "Millie" in ctrl.overheat_rooms
 
@@ -372,8 +376,9 @@ async def test_overheating_room_checks_its_valve(hass, booleans, freezer):
     set_world(hass, millie=25.0)
     office(hass, 18.0)
     ctrl = await setup(hass, two_rooms())
-    assert 5.5 not in probes(booleans)  # not on the first pass
     await advance(hass, freezer, minutes=1)
+    assert 5.5 not in probes(booleans)  # not straight after a start
+    await advance(hass, freezer, minutes=10)
     assert 5.5 in probes(booleans)
     assert ctrl.boiler_demand is True  # still waiting for the answer
     await advance(hass, freezer, minutes=11)
@@ -387,7 +392,7 @@ async def test_overheating_room_with_answering_valve_keeps_heating(hass, boolean
     office(hass, 18.0)
     answering_trvs(hass, booleans)
     ctrl = await setup(hass, two_rooms())
-    await advance(hass, freezer, minutes=1)
+    await advance(hass, freezer, minutes=11)
     await advance(hass, freezer, minutes=11)
     assert ctrl.overheat_rooms == {}
     assert ctrl.boiler_demand is True
@@ -397,3 +402,28 @@ async def test_overheating_room_with_answering_valve_keeps_heating(hass, boolean
     checks = [d for d in ctrl.decisions
               if d["kind"] == "valve_check" and d["message"].startswith("Checking")]
     assert len(checks) == 1
+
+
+async def test_restart_blip_raises_no_valve_alert(hass, booleans, freezer):
+    """After an HA restart Zigbee valves are unavailable, then unknown, for a
+    minute or so. That must not raise alerts or block rooms."""
+    set_world(hass, millie=18.0)
+    hass.states.async_set("climate.millie_radiator", "unavailable")
+    ctrl = await setup(hass, base_config())
+    await advance(hass, freezer, seconds=10)
+    hass.states.async_set("climate.millie_radiator", "unknown")
+    await advance(hass, freezer, seconds=30)
+    set_world(hass, millie=18.0)  # valve state back
+    await advance(hass, freezer, minutes=15)
+    assert ctrl.offline_valves == {}
+    assert ctrl.boiler_demand is True
+    assert not any(
+        c.domain == "persistent_notification" and c.data.get("title") == "Radiator valve offline"
+        for c in booleans
+    )
+    # A valve that later drops off for good is still caught after 10 minutes.
+    hass.states.async_set("climate.millie_radiator", "unavailable")
+    await advance(hass, freezer, minutes=5)
+    assert ctrl.offline_valves == {}
+    await advance(hass, freezer, minutes=6)
+    assert "climate.millie_radiator" in ctrl.offline_valves
