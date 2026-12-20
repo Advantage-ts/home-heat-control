@@ -299,6 +299,12 @@ DEFAULT_VALVE_OFFLINE_MINUTES = 480
 # within VALVE_PROBE_REPLY_SECONDS means offline. Each valve is checked at most
 # once per VALVE_PROBE_INTERVAL_SECONDS.
 VALVE_PROBE_REPLY_SECONDS = 600
+
+# After a restart Zigbee2MQTT valves show unavailable, then unknown, for up to
+# a minute or two before their state comes back. A valve only counts as
+# offline once it has been unavailable, unknown or missing for this long (also
+# counted from Home Heat's own start), and no valve is checked before then.
+VALVE_OFFLINE_GRACE_SECONDS = 600
 VALVE_PROBE_INTERVAL_SECONDS = 3600
 
 # Overheat protection: a room this far above its target, while one of its

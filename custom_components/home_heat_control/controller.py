@@ -36,6 +36,7 @@ from .const import (
     CONF_OVERHEAT_MARGIN,
     DEFAULT_OVERHEAT_MARGIN,
     OVERHEAT_RELEASE,
+    VALVE_OFFLINE_GRACE_SECONDS,
     VALVE_PROBE_INTERVAL_SECONDS,
     VALVE_PROBE_REPLY_SECONDS,
     CONF_OVERHEAT_BLOCKS_BOILER,
@@ -264,6 +265,7 @@ class SmartHeatingController:
         self._last_probe: dict[str, float] = {}
         self._probe_failed: dict[str, float] = {}
         self.valve_checks: dict[str, str] = {}
+        self._valves_since = dt_util.utcnow().timestamp()
         self.overheat_rooms: dict[str, str] = {}
         self._alerts_active: set[str] = set()
 
@@ -287,6 +289,7 @@ class SmartHeatingController:
         Wichtig:
         Es werden nur Sensoren beobachtet, nicht die Thermostate selbst.
         """
+        self._valves_since = dt_util.utcnow().timestamp()
         self._unsubscribe_all()
 
         if not self._enabled:
@@ -1347,10 +1350,15 @@ class SmartHeatingController:
     def valve_offline_reason(self, entity_id: str) -> str | None:
         """Why a radiator valve cannot be trusted to follow commands."""
         state = self.hass.states.get(entity_id)
+        now_ts = dt_util.utcnow().timestamp()
+        in_grace = now_ts - self._valves_since < VALVE_OFFLINE_GRACE_SECONDS
         if state is None:
-            return "missing"
+            return None if in_grace else "missing"
         if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
-            return state.state
+            # Restarts make every Zigbee valve briefly unavailable: wait.
+            if in_grace or now_ts - state.last_changed.timestamp() < VALVE_OFFLINE_GRACE_SECONDS:
+                return None
+            return f"{state.state} for {int((now_ts - state.last_changed.timestamp()) // 60)} min"
         failed_at = self._probe_failed.get(entity_id)
         if failed_at is not None:
             if state.last_updated.timestamp() > failed_at:
@@ -1417,8 +1425,9 @@ class SmartHeatingController:
     ) -> None:
         """Start checks on valves in overheating rooms and long-quiet valves."""
         now_ts = dt_util.utcnow().timestamp()
-        # Not on the first pass: let Home Heat send its own setpoints first.
-        if not self._last_room_states:
+        # Not straight after a start: let the valves come back and Home Heat
+        # send its own setpoints first.
+        if not self._last_room_states or now_ts - self._valves_since < VALVE_OFFLINE_GRACE_SECONDS:
             return
         if self.is_watch_only():
             return
