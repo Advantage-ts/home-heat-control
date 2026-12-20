@@ -1,0 +1,50 @@
+# Reference copy of the live Home Assistant UI automation (automations.yaml).
+# Do not also load it from a package, or the id will clash.
+id: ufh_leak_lockout_enforce
+alias: UFH leak lockout enforce
+description: While the UFH leak lockout is on, the pump relay and all four actuator
+  relays are held off, whatever turns them on. Only the UFH leak reset button clears
+  the lockout.
+mode: queued
+max: 5
+max_exceeded: silent
+triggers:
+- trigger: state
+  entity_id: input_boolean.ufh_leak_lockout
+  to: 'on'
+- trigger: state
+  entity_id:
+  - switch.ufh_pump_relay
+  - switch.ufh_a1_actuator
+  - switch.ufh_a2_actuator
+  - switch.ufh_a3_actuator
+  - switch.ufh_a4_actuator
+  to: 'on'
+- trigger: time_pattern
+  seconds: /30
+- trigger: homeassistant
+  event: start
+conditions:
+- condition: state
+  entity_id: input_boolean.ufh_leak_lockout
+  state: 'on'
+- condition: state
+  entity_id:
+  - switch.ufh_pump_relay
+  - switch.ufh_a1_actuator
+  - switch.ufh_a2_actuator
+  - switch.ufh_a3_actuator
+  - switch.ufh_a4_actuator
+  match: any
+  state: 'on'
+actions:
+- action: switch.turn_off
+  target:
+    entity_id: switch.ufh_pump_relay
+- action: switch.turn_off
+  target:
+    entity_id:
+    - switch.ufh_a1_actuator
+    - switch.ufh_a2_actuator
+    - switch.ufh_a3_actuator
+    - switch.ufh_a4_actuator
