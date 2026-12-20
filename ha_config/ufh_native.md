@@ -31,6 +31,17 @@ in PR #3.
 `automations/home_heat_failsafe.yaml`. Install it only after 1.7.0 is running,
 otherwise it will find no heartbeat and turn the heating off every 30 seconds.
 
+## Entity ids on this install
+
+The Home Heat device sits in the Boiler cupboard area, so HA gave the new
+1.7.0 entities an area prefix: `switch.boiler_cupboard_home_heat_ufh_control`,
+`switch.boiler_cupboard_home_heat_overheat_protection`,
+`sensor.boiler_cupboard_home_heat_ufh_status`,
+`sensor.boiler_cupboard_home_heat_heartbeat`,
+`binary_sensor.boiler_cupboard_home_heat_ufh_leak_lockout` and
+`button.boiler_cupboard_home_heat_ufh_leak_reset`. The README uses the
+unprefixed names.
+
 ## Install and test steps
 
 1. Install 1.7.0 and restart HA. It starts with UFH control off.
