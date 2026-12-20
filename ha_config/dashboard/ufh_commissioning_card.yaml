@@ -1,0 +1,37 @@
+# Dashboard card for mixing valve commissioning.
+# Edit dashboard, Add card, Manual, and paste this in.
+type: vertical-stack
+cards:
+  - type: tile
+    entity: sensor.ufh_mixing_valve_target_today
+    name: Set mixing valve to
+    icon: mdi:valve
+  - type: entities
+    title: UFH commissioning
+    show_header_toggle: false
+    entities:
+      - type: attribute
+        entity: sensor.ufh_mixing_valve_target_today
+        attribute: day
+        name: Day
+        icon: mdi:calendar-today
+      - type: attribute
+        entity: sensor.ufh_mixing_valve_target_today
+        attribute: tomorrow
+        name: Tomorrow
+        suffix: "°C"
+        icon: mdi:calendar-arrow-right
+      - type: attribute
+        entity: sensor.ufh_mixing_valve_target_today
+        attribute: status
+        name: Status
+        icon: mdi:information-outline
+      - type: divider
+      - entity: input_boolean.ufh_commissioning_active
+        name: In progress (turn off to mark complete)
+      - entity: input_datetime.ufh_commissioning_start
+        name: Start date (day 1 = 35 °C)
+      - entity: input_number.ufh_commissioning_final_target
+        name: Final target (0 = none)
+      - entity: input_datetime.ufh_commissioning_reminder_time
+        name: Morning reminder at

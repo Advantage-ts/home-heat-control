@@ -131,6 +131,12 @@ Control own `switch.immersion_heater` (turn off any automations that switch it).
 - `binary_sensor.home_heat_immersion_demand` shows the decision, reason, power
   draw and tank temperature.
 
+## Extra Home Assistant config
+
+`ha_config/` holds YAML that is installed by hand, not by HACS. At the moment
+that is the underfloor heating mixing valve commissioning tracker. See
+[`ha_config/README.md`](ha_config/README.md).
+
 ## Install
 
 HACS, Custom repositories, add this repository as an Integration, install, restart
