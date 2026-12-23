@@ -103,6 +103,14 @@ class HotWaterDemandSensor(BoilerDemandSensor):
             "enabled": hw.enabled,
             "tank_temperature": hw._tank_temp(),
             "boost_minutes_left": boost_left,
+            "schedule_missing": hw.schedule_missing(),
+            "hygiene_enabled": bool(hw.cfg.get("hygiene_enabled")),
+            "hygiene_active": hw.hygiene_active,
+            "hygiene_minutes_held": hw.hygiene_hold_minutes_done(),
+            "hygiene_last_success": (
+                dt_util.as_local(dt_util.utc_from_timestamp(hw.hygiene_last_success)).isoformat(timespec="seconds")
+                if hw.hygiene_last_success else None
+            ),
             "watch_only": controller.is_watch_only(),
         }
 
@@ -134,6 +142,7 @@ class ImmersionDemandSensor(BoilerDemandSensor):
             "enabled": im.enabled,
             "solar_enabled": bool(im.cfg.get("solar_enabled")),
             "power": im.power(),
+            "power_fault": im.power_fault,
             "tank_temperature": im.tank_temp(),
             "boost_minutes_left": im.boost_minutes_left(),
             "relay": im.cfg.get("switch"),

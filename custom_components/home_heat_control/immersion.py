@@ -56,6 +56,9 @@ IMMERSION_DEFAULTS: dict[str, Any] = {
     "max_run_minutes": 120,
     "rest_minutes": 30,
     "min_switch_seconds": 120,
+    # Alert if the relay is on this long without the element drawing power.
+    "fault_minutes": 10,
+    "fault_min_w": 50.0,
     # Solar surplus, off until the inverter is in Home Assistant.
     "solar_enabled": False,
     "solar_export_sensor": "",
@@ -100,6 +103,9 @@ class ImmersionController:
         self._changed_at: float = 0.0
         self._last_sent_at: float = 0.0
         self._last_sent_cmd: bool | None = None
+        self._relay_on_since: float | None = None
+        self._power_seen: bool = False
+        self.power_fault: bool = False
 
     # ------------------------------------------------------------------
     # config
@@ -177,7 +183,9 @@ class ImmersionController:
     @callback
     def _on_state_change(self, event: Event) -> None:
         if event.data.get("entity_id") == self.cfg.get("power_sensor"):
-            # Power only changes what the panel shows.
+            # Power only changes the fault check and what the panel shows.
+            if self.enabled:
+                self._check_power(dt_util.now().timestamp())
             async_dispatcher_send(self.hass, SIGNAL_DECISIONS_UPDATED)
             return
         self.evaluate()
@@ -285,6 +293,41 @@ class ImmersionController:
             return True, "solar surplus"
         return False, "idle"
 
+    def _check_power(self, now_ts: float) -> None:
+        """Spot a relay that is on while the element does nothing.
+
+        A run that drew power and then stopped is normal: the element's own
+        thermostat is satisfied. A run that never draws any power is not.
+        """
+        relay = self.cfg.get("switch")
+        state = self.hass.states.get(relay) if relay else None
+        power = self.power()
+        if state is None or state.state != "on":
+            self._relay_on_since = None
+            self._power_seen = False
+            return
+        if self._relay_on_since is None:
+            self._relay_on_since = now_ts
+        if power is None:
+            return
+        if power >= self._num("fault_min_w"):
+            self._power_seen = True
+            self.power_fault = False
+            self.main.clear_alert("immersion_power", "Immersion is drawing power again")
+            return
+        limit = self._num("fault_minutes")
+        if self._power_seen or limit <= 0 or now_ts - self._relay_on_since < limit * 60:
+            return
+        self.power_fault = True
+        self.main.alert(
+            "immersion_power",
+            "Immersion heater not heating",
+            f"The immersion relay has been on for {int(limit)} minutes but the element "
+            f"is drawing {power:g} W. Tank: {self.tank_temp()} C. Its own thermostat may be "
+            "set below the tank temperature. If not, check the isolator, the "
+            "overheat cut-out and the element.",
+        )
+
     def evaluate(self) -> None:
         if not self.enabled:
             if self.reason != "disabled":
@@ -332,6 +375,7 @@ class ImmersionController:
         changed = want != self.demand or reason != self.reason
         self.demand, self.reason = want, reason
         self._drive_relay(want, now_ts)
+        self._check_power(now_ts)
         if changed:
             async_dispatcher_send(self.hass, SIGNAL_DECISIONS_UPDATED)
 

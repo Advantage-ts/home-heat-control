@@ -86,6 +86,10 @@ async def async_setup_entry(
             icon="mdi:eye-outline",
         ),
         SectionFlagSwitch(
+            hass, entry, "hot_water", "hygiene_enabled", True,
+            "Hot water hygiene", "mdi:bacteria-outline", "hot_water",
+        ),
+        SectionFlagSwitch(
             hass, entry, "immersion", "enabled", False,
             "Immersion control", "mdi:water-boiler", "immersion",
         ),

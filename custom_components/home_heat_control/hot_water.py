@@ -10,14 +10,20 @@ Rules, in order of priority:
 3. Tank at or above the hard maximum: relay off.
 4. Run limit reached: relay off for the rest period, with an alert.
 5. Boost active: heat until the boost target or the boost time runs out.
-6. Schedule on: heat below restart_below, stop at target.
-7. Schedule off: heat only if the tank falls below topup_below, and stop at
+6. Daily hygiene cycle: once a day from hygiene_time, heat the tank to
+   hygiene_target and keep it there for hygiene_hold_minutes without a break
+   (legionella control). An alert is sent if that is not done within
+   hygiene_timeout_minutes.
+7. Schedule on (the built-in windows, or the schedule entity if there is one):
+   heat below restart_below, stop at target.
+8. Schedule off: heat only if the tank falls below topup_below, and stop at
    topup_until.
 """
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import datetime, time as dt_time, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -27,6 +33,7 @@ from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_change,
 )
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import SIGNAL_DECISIONS_UPDATED
@@ -37,6 +44,10 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 CONF_HOT_WATER = "hot_water"
+STORE_KEY = "home_heat_control.hot_water"
+STORE_VERSION = 1
+# How long without a completed hygiene cycle before a missed one is reported.
+HYGIENE_OVERDUE_HOURS = 36
 
 # Defaults match the automations in use on 28 Oct 2026.
 HOT_WATER_DEFAULTS: dict[str, Any] = {
@@ -55,7 +66,28 @@ HOT_WATER_DEFAULTS: dict[str, Any] = {
     "max_run_minutes": 120,
     "rest_minutes": 20,
     "min_switch_seconds": 120,
+    # Built-in heating windows. A window with the same start and end is off.
+    "window1_start": "00:00",
+    "window1_end": "00:00",
+    "window2_start": "00:00",
+    "window2_end": "00:00",
+    # Daily legionella control cycle.
+    "hygiene_enabled": True,
+    "hygiene_time": "04:30",
+    "hygiene_target": 60.0,
+    "hygiene_hold_minutes": 60,
+    "hygiene_timeout_minutes": 240,
 }
+
+
+def parse_time(value: Any, fallback: Any) -> dt_time:
+    for candidate in (value, fallback):
+        try:
+            parts = str(candidate).split(":")
+            return dt_time(int(parts[0]), int(parts[1]))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return dt_time(0, 0)
 
 
 class HotWaterController:
@@ -74,6 +106,12 @@ class HotWaterController:
         self._changed_at: float = 0.0
         self._last_sent_at: float = 0.0
         self._last_sent_cmd: bool | None = None
+        self._store: Store = Store(hass, STORE_VERSION, STORE_KEY)
+        self._loaded = False
+        self.hygiene_active: bool = False
+        self.hygiene_last_success: float | None = None
+        self._hygiene_cycle: str = ""  # start date of the last finished cycle
+        self._hygiene_hold_since: float | None = None
 
     # ------------------------------------------------------------------
     # config
@@ -103,6 +141,12 @@ class HotWaterController:
 
     async def async_start(self) -> None:
         self.async_stop_listeners()
+        if not self._loaded:
+            data = await self._store.async_load() or {}
+            self._hygiene_cycle = str(data.get("cycle") or "")
+            last = data.get("last_success")
+            self.hygiene_last_success = float(last) if last else None
+            self._loaded = True
         cfg = self.cfg
         watch = [
             e for e in (cfg.get("sensor"), cfg.get("schedule"), cfg.get("boost_button"))
@@ -179,12 +223,107 @@ class HotWaterController:
         except (TypeError, ValueError):
             return None
 
+    def _time(self, key: str) -> dt_time:
+        return parse_time(self.cfg.get(key), HOT_WATER_DEFAULTS[key])
+
+    def _windows(self) -> list[tuple[dt_time, dt_time]]:
+        pairs = [
+            (self._time(f"window{n}_start"), self._time(f"window{n}_end")) for n in (1, 2)
+        ]
+        return [(start, end) for start, end in pairs if start != end]
+
+    def schedule_missing(self) -> bool:
+        """True if nothing can ever switch the schedule on."""
+        if self._windows():
+            return False
+        entity_id = self.cfg.get("schedule")
+        return not entity_id or self.hass.states.get(entity_id) is None
+
     def _schedule_on(self) -> bool:
+        now = dt_util.now().time()
+        for start, end in self._windows():
+            if start < end:
+                if start <= now < end:
+                    return True
+            elif now >= start or now < end:  # window crosses midnight
+                return True
         entity_id = self.cfg.get("schedule")
         if not entity_id:
             return False
         state = self.hass.states.get(entity_id)
         return state is not None and state.state == "on"
+
+    # ------------------------------------------------------------------
+    # hygiene cycle
+    # ------------------------------------------------------------------
+
+    def hygiene_hold_minutes_done(self) -> int:
+        if self._hygiene_hold_since is None:
+            return 0
+        return int((dt_util.now().timestamp() - self._hygiene_hold_since) // 60)
+
+    def _finish_hygiene(self, cycle: str) -> None:
+        self.hygiene_active = False
+        self._hygiene_hold_since = None
+        self._hygiene_cycle = cycle
+        self._store.async_delay_save(
+            lambda: {"cycle": self._hygiene_cycle, "last_success": self.hygiene_last_success}, 1
+        )
+
+    def _hygiene_alert(self, message: str) -> None:
+        # Clear first so a second bad day alerts again.
+        self.main.clear_alert("hot_water_hygiene")
+        self.main.alert("hot_water_hygiene", "Hot water hygiene cycle failed", message)
+
+    def _update_hygiene(self, now: datetime) -> None:
+        """Track whether today's cycle is due, running, done or missed."""
+        if not self._loaded or not self.cfg.get("hygiene_enabled") or self.main.is_watch_only():
+            self.hygiene_active = False
+            self._hygiene_hold_since = None
+            return
+        at = self._time("hygiene_time")
+        start = now.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
+        if now < start:
+            start -= timedelta(days=1)
+        cycle = start.date().isoformat()
+        if cycle <= self._hygiene_cycle:
+            self.hygiene_active = False
+            self._hygiene_hold_since = None
+            return
+
+        now_ts = now.timestamp()
+        target, hold = self._num("hygiene_target"), self._num("hygiene_hold_minutes")
+        temp = self._tank_temp()
+        if now_ts - start.timestamp() >= self._num("hygiene_timeout_minutes") * 60:
+            last = self.hygiene_last_success
+            if self.hygiene_active:
+                reading = "no reading" if temp is None else f"{temp:.1f} C"
+                self._hygiene_alert(
+                    f"The tank was not held at {target:g} C for {int(hold)} minutes. "
+                    f"It is now at {reading}. Check the boiler flow temperature, "
+                    "the cylinder thermostat and the tank sensor."
+                )
+            elif last is not None and now_ts - last > HYGIENE_OVERDUE_HOURS * 3600:
+                self._hygiene_alert(
+                    "The cycle did not run today. The last one finished "
+                    f"{int((now_ts - last) // 3600)} hours ago."
+                )
+            self._finish_hygiene(cycle)
+            return
+
+        if not self.hygiene_active:
+            self.hygiene_active = True
+            self.main._record("hot_water", "Hot water hygiene cycle started", tank=temp)
+        if temp is None or temp < target:
+            self._hygiene_hold_since = None
+            return
+        if self._hygiene_hold_since is None:
+            self._hygiene_hold_since = now_ts
+        if now_ts - self._hygiene_hold_since >= hold * 60:
+            self.hygiene_last_success = now_ts
+            self._finish_hygiene(cycle)
+            self.main._record("hot_water", "Hot water hygiene cycle complete", tank=temp)
+            self.main.clear_alert("hot_water_hygiene")
 
     def _decide(self, now_ts: float) -> tuple[bool, str]:
         temp = self._tank_temp()
@@ -205,7 +344,12 @@ class HotWaterController:
             self.boost_until = 0.0
             self.main._record("hot_water", "Hot water boost timed out")
 
-        if self._schedule_on():
+        if self.hygiene_active:
+            # Work just above the target so a small dip does not restart the hold.
+            stop = min(self._num("hygiene_target") + 1.0, self._num("max_temp"))
+            start = min(self._num("hygiene_target") + 0.5, stop)
+            label = "hygiene"
+        elif self._schedule_on():
             stop, start = self._num("target"), self._num("restart_below")
             label = "schedule"
         else:
@@ -227,7 +371,9 @@ class HotWaterController:
                 async_dispatcher_send(self.hass, SIGNAL_DECISIONS_UPDATED)
             return
 
-        now_ts = dt_util.now().timestamp()
+        now = dt_util.now()
+        now_ts = now.timestamp()
+        self._update_hygiene(now)
         want, reason = self._decide(now_ts)
 
         # Run limit.

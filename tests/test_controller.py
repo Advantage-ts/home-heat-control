@@ -192,7 +192,8 @@ async def test_boiler_run_limit(hass, calls):
 # ---------------------------------------------------------------- hot water
 
 def hw_cfg(**hw):
-    return base_config(hot_water={"enabled": True, **hw})
+    # The hygiene cycle depends on the time of day, so only its own tests use it.
+    return base_config(hot_water={"enabled": True, "hygiene_enabled": False, **hw})
 
 
 def hw_calls(calls):
@@ -707,3 +708,175 @@ async def test_options_form_replaces_window_sensor(hass, calls):
         "binary_sensor.texecom_bi_fold_doors",
     ]
     assert saved["window_sensor"] == "binary_sensor.window_contact"
+
+
+# ---------------------------------------------------------------- hygiene cycle
+
+TANK = "sensor.hot_water_tank_temperature"
+
+
+def alerts(calls, text):
+    return [c for c in calls if c.domain == "persistent_notification" and text in c.data.get("title", "")]
+
+
+async def tank_to(hass, value):
+    hass.states.async_set(TANK, str(value))
+    await hass.async_block_till_done()
+
+
+def hyg_cfg(**hw):
+    return hw_cfg(hygiene_enabled=True, min_switch_seconds=0, **hw)
+
+
+async def test_hygiene_heats_holds_and_finishes(hass, calls):
+    set_world(hass, millie=22.0, tank=52)
+    with at(hass, "04:31"):
+        ctrl = await setup(hass, hyg_cfg())
+        assert ctrl.hot_water.demand and ctrl.hot_water.reason == "hygiene"
+    with at(hass, "05:10"):
+        await tank_to(hass, 60.2)
+        assert ctrl.hot_water.demand  # carries on to just above the target
+        await tank_to(hass, 61)
+        assert not ctrl.hot_water.demand
+    with at(hass, "05:40"):
+        await tank_to(hass, 60.4)
+        assert ctrl.hot_water.demand  # reheats before it drops below 60
+        assert ctrl.hot_water.hygiene_hold_minutes_done() == 30
+    with at(hass, "06:10"):
+        await tank_to(hass, 60.8)
+        assert not ctrl.hot_water.hygiene_active
+        assert ctrl.hot_water.hygiene_last_success is not None
+        await tank_to(hass, 56)
+        assert not ctrl.hot_water.demand  # does not run twice in a day
+    assert not alerts(calls, "hygiene")
+
+
+async def test_hygiene_dip_restarts_hold(hass, calls):
+    set_world(hass, millie=22.0, tank=60.5)
+    with at(hass, "04:31"):
+        ctrl = await setup(hass, hyg_cfg())
+    with at(hass, "05:20"):
+        await tank_to(hass, 58)
+        await tank_to(hass, 60.5)
+    with at(hass, "05:40"):
+        ctrl.hot_water.evaluate()
+        assert ctrl.hot_water.hygiene_active
+        assert ctrl.hot_water.hygiene_hold_minutes_done() == 20
+
+
+async def test_hygiene_failure_alerts_once(hass, calls):
+    set_world(hass, millie=22.0, tank=52)
+    with at(hass, "04:31"):
+        ctrl = await setup(hass, hyg_cfg())
+    with at(hass, "08:31"):
+        await tank_to(hass, 57)
+        ctrl.hot_water.evaluate()
+        await hass.async_block_till_done()
+        assert not ctrl.hot_water.demand
+    assert len(alerts(calls, "hygiene")) == 1
+
+
+async def test_hygiene_respects_hard_max_and_lost_sensor(hass, calls):
+    set_world(hass, millie=22.0, tank=52)
+    with at(hass, "04:31"):
+        ctrl = await setup(hass, hyg_cfg())
+        await tank_to(hass, 62.5)
+        assert not ctrl.hot_water.demand
+        await tank_to(hass, "unavailable")
+        assert not ctrl.hot_water.demand
+        assert ctrl.hot_water._hygiene_hold_since is None
+
+
+async def test_hygiene_first_install_and_overdue(hass, calls):
+    set_world(hass, millie=22.0, tank=52)
+    with at(hass, "15:00"):
+        ctrl = await setup(hass, hyg_cfg())
+        assert not ctrl.hot_water.demand
+        await hass.async_block_till_done()
+        assert not alerts(calls, "hygiene")  # nothing to report on day one
+        ctrl.hot_water._hygiene_cycle = ""
+        ctrl.hot_water.hygiene_last_success = dt_util.now().timestamp() - 40 * 3600
+        ctrl.hot_water.evaluate()
+        await hass.async_block_till_done()
+    assert len(alerts(calls, "hygiene")) == 1
+
+
+async def test_hygiene_survives_restart(hass, calls, hass_storage):
+    day = dt_util.now().date().isoformat()
+    hass_storage["home_heat_control.hot_water"] = {
+        "version": 1, "key": "home_heat_control.hot_water",
+        "data": {"cycle": day, "last_success": dt_util.now().timestamp()},
+    }
+    set_world(hass, millie=22.0, tank=52)
+    with at(hass, "06:30"):
+        ctrl = await setup(hass, hyg_cfg())
+    assert not ctrl.hot_water.hygiene_active and not ctrl.hot_water.demand
+
+
+async def test_hygiene_not_run_in_watch_only(hass, calls):
+    set_world(hass, millie=22.0, tank=52)
+    cfg = hyg_cfg()
+    cfg["watch_only"] = True
+    with at(hass, "04:31"):
+        ctrl = await setup(hass, cfg)
+    assert not ctrl.hot_water.hygiene_active
+
+
+async def test_built_in_windows(hass, calls):
+    set_world(hass, millie=22.0, tank=54)
+    hass.states.async_remove("schedule.hot_water_schedule")
+    with at(hass, "06:00"):
+        ctrl = await setup(hass, hw_cfg(min_switch_seconds=0))
+        assert ctrl.hot_water.schedule_missing() and not ctrl.hot_water.demand
+        for box, value in (("start", "05:30:00"), ("end", "07:00:00")):
+            await hass.services.async_call(
+                "time", "set_value",
+                {"entity_id": f"time.home_heat_hot_water_window_1_{box}", "time": value}, blocking=True,
+            )
+        await hass.async_block_till_done()
+        assert ctrl.hot_water.reason == "schedule" and ctrl.hot_water.demand
+        assert not ctrl.hot_water.schedule_missing()
+    with at(hass, "07:00"):
+        await tank_to(hass, 55.5)
+        assert not ctrl.hot_water.demand
+
+
+async def test_hygiene_entities_exist(hass, calls):
+    set_world(hass, millie=22.0, tank=52)
+    await setup(hass, base_config())
+    assert hass.states.get("switch.home_heat_hot_water_hygiene").state == "on"
+    assert hass.states.get("time.home_heat_hot_water_hygiene_start").state == "04:30:00"
+    assert hass.states.get("number.home_heat_hot_water_hygiene_target").state == "60.0"
+    assert hass.states.get("number.home_heat_hot_water_hygiene_hold_time").state == "60.0"
+
+
+async def test_immersion_no_power_alerts_then_clears(hass, calls):
+    set_world(hass, millie=22.0, tank=50)
+    hass.states.async_set(IMM, "off")
+    hass.states.async_set("sensor.immersion_heater_power", "0")
+    with at(hass, "12:00"):
+        ctrl = await setup(hass, imm_cfg())
+        ctrl.immersion.evaluate()
+        assert not ctrl.immersion.power_fault
+    with at(hass, "12:11"):
+        ctrl.immersion.evaluate()
+        ctrl.immersion.evaluate()
+        await hass.async_block_till_done()
+        assert ctrl.immersion.power_fault
+        assert len(alerts(calls, "Immersion")) == 1
+        hass.states.async_set("sensor.immersion_heater_power", "2900")
+        await hass.async_block_till_done()
+        assert not ctrl.immersion.power_fault
+
+
+async def test_immersion_thermostat_satisfied_is_not_a_fault(hass, calls):
+    set_world(hass, millie=22.0, tank=50)
+    hass.states.async_set(IMM, "off")
+    hass.states.async_set("sensor.immersion_heater_power", "2900")
+    with at(hass, "12:00"):
+        ctrl = await setup(hass, imm_cfg())
+        ctrl.immersion.evaluate()
+    with at(hass, "12:30"):
+        hass.states.async_set("sensor.immersion_heater_power", "0")
+        await hass.async_block_till_done()
+        assert not ctrl.immersion.power_fault
