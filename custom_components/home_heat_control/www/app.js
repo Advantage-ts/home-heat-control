@@ -2877,9 +2877,56 @@ function isHotWaterEntity(entityId) {
     entityId.startsWith("number.home_heat_hot_water_") ||
     entityId.startsWith("number.home_heat_immersion_") ||
     entityId.startsWith("time.home_heat_immersion_") ||
+    entityId.startsWith("time.home_heat_hot_water_") ||
+    entityId.startsWith("switch.home_heat_hot_water_") ||
     entityId.startsWith("switch.home_heat_immersion_") ||
     entityId === "sensor.immersion_heater_power"
   );
+}
+
+// Checkboxes and times, shared by the hot water and immersion cards.
+function renderFlagsAndTimes(card) {
+  card.querySelectorAll(".im-flag").forEach((box) => {
+    const st = findState(box.dataset.switchEntity);
+    if (st && box.dataset.pending !== "1") box.checked = st.state === "on";
+  });
+  card.querySelectorAll(".im-time").forEach((input) => {
+    if (document.activeElement === input || input.dataset.pending === "1") return;
+    const st = findState(input.dataset.timeEntity);
+    if (st && /^\d\d:\d\d/.test(st.state)) input.value = st.state.slice(0, 5);
+  });
+}
+
+function bindFlagsAndTimes(card, label) {
+  card.querySelectorAll(".im-flag").forEach((box) => {
+    box.addEventListener("change", async () => {
+      box.dataset.pending = "1";
+      try {
+        await callService("switch", box.checked ? "turn_on" : "turn_off", { entity_id: box.dataset.switchEntity });
+        setStatus(`${label} setting saved.`, "ok");
+      } catch (error) {
+        setStatus(`${label} setting not saved: ${error.message}`, "err");
+      } finally {
+        box.dataset.pending = "";
+        renderHotWater();
+      }
+    });
+  });
+  card.querySelectorAll(".im-time").forEach((input) => {
+    input.addEventListener("change", async () => {
+      if (!/^\d\d:\d\d$/.test(input.value)) return;
+      input.dataset.pending = "1";
+      try {
+        await callService("time", "set_value", { entity_id: input.dataset.timeEntity, time: `${input.value}:00` });
+        setStatus(`${label} time saved.`, "ok");
+      } catch (error) {
+        setStatus(`${label} time not saved: ${error.message}`, "err");
+      } finally {
+        input.dataset.pending = "";
+        renderHotWater();
+      }
+    });
+  });
 }
 
 function renderImmersion() {
@@ -2903,7 +2950,8 @@ function renderImmersion() {
     `<strong>Tank ${escapeHtml(tankText)}</strong> · ` +
     (demand.state === "on" ? '<span class="hw-on">On</span>' : "Off") +
     ` · drawing ${escapeHtml(powerText)} <span>(${escapeHtml(a.reason || "")})</span>` +
-    (demand.state === "on" && Number.isFinite(power) && power < 50
+    (a.power_fault ? "<br><strong>Fault: the element drew no power last time it was switched on.</strong>" : "") +
+    (demand.state === "on" && !a.power_fault && Number.isFinite(power) && power < 50
       ? "<br>The relay is on but the element is drawing no power. Its own thermostat may be satisfied." : "") +
     (a.enabled === false ? "<br>Immersion control is switched off." : "") +
     (a.watch_only ? "<br>Watch only: decisions are not being sent." : "");
@@ -2911,15 +2959,7 @@ function renderImmersion() {
   boostBtn.textContent = left > 0 ? `Cancel immersion boost (${left} min left)` : "Boost immersion";
   boostBtn.dataset.boosting = left > 0 ? "1" : "";
 
-  card.querySelectorAll(".im-flag").forEach((box) => {
-    const st = findState(box.dataset.switchEntity);
-    if (st && box.dataset.pending !== "1") box.checked = st.state === "on";
-  });
-  card.querySelectorAll(".im-time").forEach((input) => {
-    if (document.activeElement === input || input.dataset.pending === "1") return;
-    const st = findState(input.dataset.timeEntity);
-    if (st && /^\d\d:\d\d/.test(st.state)) input.value = st.state.slice(0, 5);
-  });
+  renderFlagsAndTimes(card);
   card.querySelectorAll(".hw-input").forEach((input) => {
     if (document.activeElement === input || input.dataset.pending === "1") return;
     const st = findState(input.dataset.hwEntity);
@@ -2940,35 +2980,7 @@ function bindImmersion() {
       timer = setTimeout(() => setHotWaterValue(input), 700);
     });
   });
-  card.querySelectorAll(".im-flag").forEach((box) => {
-    box.addEventListener("change", async () => {
-      box.dataset.pending = "1";
-      try {
-        await callService("switch", box.checked ? "turn_on" : "turn_off", { entity_id: box.dataset.switchEntity });
-        setStatus("Immersion setting saved.", "ok");
-      } catch (error) {
-        setStatus(`Immersion setting not saved: ${error.message}`, "err");
-      } finally {
-        box.dataset.pending = "";
-        renderImmersion();
-      }
-    });
-  });
-  card.querySelectorAll(".im-time").forEach((input) => {
-    input.addEventListener("change", async () => {
-      if (!/^\d\d:\d\d$/.test(input.value)) return;
-      input.dataset.pending = "1";
-      try {
-        await callService("time", "set_value", { entity_id: input.dataset.timeEntity, time: `${input.value}:00` });
-        setStatus("Immersion window saved.", "ok");
-      } catch (error) {
-        setStatus(`Immersion window not saved: ${error.message}`, "err");
-      } finally {
-        input.dataset.pending = "";
-        renderImmersion();
-      }
-    });
-  });
+  bindFlagsAndTimes(card, "Immersion");
   document.getElementById("imBoostBtn").addEventListener("click", async (event) => {
     const btn = event.currentTarget;
     try {
@@ -3007,12 +3019,19 @@ function renderHotWater() {
     `<strong>Tank ${escapeHtml(tankText)}</strong> · ` +
     (heating ? '<span class="hw-on">Heating</span>' : "Not heating") +
     ` <span>(${escapeHtml(a.reason || "")})</span>` +
+    (a.hygiene_active
+      ? `<br>Hygiene cycle running, held for ${Number(a.hygiene_minutes_held) || 0} min.`
+      : a.hygiene_enabled
+        ? `<br>Last hygiene cycle: ${escapeHtml(a.hygiene_last_success ? new Date(a.hygiene_last_success).toLocaleString() : "none yet")}.`
+        : "<br>The daily hygiene cycle is off.") +
+    (a.schedule_missing ? "<br>No schedule is set, so only top-ups and the hygiene cycle heat the tank." : "") +
     (a.enabled === false ? "<br>Hot water control is switched off." : "") +
     (a.watch_only ? "<br>Watch only: decisions are not being sent." : "");
   boostBtn.disabled = a.enabled === false;
   boostBtn.textContent = left > 0 ? `Cancel boost (${left} min left)` : "Boost hot water";
   boostBtn.dataset.boosting = left > 0 ? "1" : "";
 
+  renderFlagsAndTimes(card);
   card.querySelectorAll(".hw-input").forEach((input) => {
     if (document.activeElement === input || input.dataset.pending === "1") return;
     const st = findState(input.dataset.hwEntity);
@@ -3050,6 +3069,7 @@ function bindHotWater() {
       timer = setTimeout(() => setHotWaterValue(input), 700);
     });
   });
+  bindFlagsAndTimes(card, "Hot water");
   document.getElementById("hwBoostBtn").addEventListener("click", async (event) => {
     const btn = event.currentTarget;
     try {

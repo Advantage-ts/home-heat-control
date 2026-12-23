@@ -92,11 +92,16 @@ match the automations it replaces:
 | `enabled` | false | Hot water is left alone until this is true |
 | `relay` | `switch.central_heating_relay_l2` | Hot water relay |
 | `sensor` | `sensor.hot_water_tank_temperature` | Tank thermometer |
-| `schedule` | `schedule.hot_water_schedule` | Heating windows |
+| `window1_start` / `_end`, `window2_start` / `_end` | 00:00 | Built-in heating windows. Same start and end means off |
+| `schedule` | `schedule.hot_water_schedule` | Optional schedule helper, used as well as the built-in windows |
 | `boost_button` | `input_button.hot_water_boost` | Pressing it starts a boost |
 | `target` / `restart_below` | 58 / 57 | Inside a schedule window |
 | `topup_below` / `topup_until` | 49 / 55 | Outside a schedule window |
 | `boost_target` / `boost_minutes` | 60 / 60 | Boost |
+| `hygiene_enabled` | true | Daily legionella control cycle |
+| `hygiene_time` | 04:30 | When it starts |
+| `hygiene_target` / `hygiene_hold_minutes` | 60 / 60 | Temperature, and how long to hold it without a break |
+| `hygiene_timeout_minutes` | 240 | Alert if it is not done by then |
 | `max_temp` | 62 | Never heats at or above this |
 | `max_run_minutes` / `rest_minutes` | 120 / 20 | Run limit |
 
@@ -109,6 +114,18 @@ Services: `home_heat_control.hot_water_boost` (optional `minutes`) and
 `home_heat_control.hot_water_cancel_boost`.
 
 The relay is switched off if the tank thermometer stops reporting.
+
+### Daily hygiene cycle
+
+Once a day the tank is heated to 60 °C and held there for an hour, whatever the
+schedule or top-up settings say. If it drops below 60 °C the hour starts again.
+If the hold is not finished in 4 hours, or no cycle has finished for 36 hours,
+an alert goes to `notify_action`. It also runs in away and vacation mode, and
+does not run in watch-only mode. Progress and the last completed cycle are
+attributes of `binary_sensor.home_heat_hot_water_demand`.
+
+The cycle is only as good as the sensor: a sensor near the top of the cylinder
+reads hotter than the bottom. Water at 60 °C scalds, so fit mixing valves.
 
 ## Immersion heater
 
@@ -128,6 +145,9 @@ Control own `switch.immersion_heater` (turn off any automations that switch it).
   200 W.
 - Safety: off with no tank reading, off at *stop at*, 120 minute run limit
   with a 30 minute rest and an alert, and at least 2 minutes between switches.
+- Fault alert: if the relay is on for `fault_minutes` (10) and the element has
+  drawn less than `fault_min_w` (50 W) all that time. Set `fault_minutes` to 0
+  to turn it off.
 - `binary_sensor.home_heat_immersion_demand` shows the decision, reason, power
   draw and tank temperature.
 

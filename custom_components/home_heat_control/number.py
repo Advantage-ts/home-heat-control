@@ -199,6 +199,8 @@ HOT_WATER_BOXES = [
     ("topup_until", "Hot water top-up until", "mdi:water-check", 35, 65, 0.5, UnitOfTemperature.CELSIUS),
     ("boost_target", "Hot water boost target", "mdi:water-boiler-alert", 40, 65, 0.5, UnitOfTemperature.CELSIUS),
     ("boost_minutes", "Hot water boost time", "mdi:timer-outline", 15, 180, 15, "min"),
+    ("hygiene_target", "Hot water hygiene target", "mdi:bacteria-outline", 60, 65, 0.5, UnitOfTemperature.CELSIUS),
+    ("hygiene_hold_minutes", "Hot water hygiene hold time", "mdi:timer-sand", 10, 120, 5, "min"),
     ("max_temp", "Hot water maximum", "mdi:thermometer-alert", 45, 70, 0.5, UnitOfTemperature.CELSIUS),
 ]
 
@@ -209,6 +211,7 @@ HOT_WATER_ORDER = [
     ("target", "max_temp"),
     ("topup_until", "max_temp"),
     ("boost_target", "max_temp"),
+    ("hygiene_target", "max_temp"),
 ]
 
 HOT_WATER_LABELS = {key: name for key, name, *_ in HOT_WATER_BOXES}
@@ -257,6 +260,8 @@ class HotWaterNumber(SmartHeatingVacationTemperatureNumber):
         proposed = self._hot_water()
         proposed[self._key] = float(value)
         for low, high in self.ORDER:
+            if self._key not in (low, high):
+                continue
             if float(proposed[low]) >= float(proposed[high]):
                 raise ServiceValidationError(
                     f"{self.LABELS[low]} ({float(proposed[low]):g}) must be lower than "
